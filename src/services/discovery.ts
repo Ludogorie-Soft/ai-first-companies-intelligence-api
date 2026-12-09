@@ -317,12 +317,14 @@ async function fetchQuery(query: string): Promise<DiscoveredSite[]> {
 // Used to generate per-town search queries when the location is an oblast.
 // The complete gazetteer lives in discovery/locationMatch.ts — this list is only
 // about which towns are worth spending a search query on, hence the ordering.
+// Sofia city and Sofia province are kept apart to match the gazetteer.
 export const OBLAST_TOWNS: Record<string, string[]> = {
   'ловеч':          ['Ловеч', 'Троян', 'Луковит', 'Тетевен'],
   'пловдив':        ['Пловдив', 'Асеновград', 'Карлово', 'Раковски'],
   'варна':          ['Варна', 'Провадия', 'Девня', 'Долни чифлик'],
   'бургас':         ['Бургас', 'Несебър', 'Поморие', 'Айтос'],
-  'софия':          ['София', 'Ботевград', 'Самоков', 'Ихтиман'],
+  'софия':          ['София'],
+  'софия област':   ['Ботевград', 'Самоков', 'Ихтиман', 'Своге'],
   'стара загора':   ['Стара Загора', 'Казанлък', 'Чирпан', 'Гълъбово'],
   'велико търново': ['Велико Търново', 'Горна Оряховица', 'Свищов', 'Лясковец'],
   'русе':           ['Русе', 'Бяла', 'Ветово', 'Борово'],
@@ -347,12 +349,22 @@ export const OBLAST_TOWNS: Record<string, string[]> = {
   'пазарджик':      ['Пазарджик', 'Велинград', 'Панагюрище', 'Ракитово'],
 };
 
+/** Aliases that map to OBLAST_TOWNS keys (mirrors locationMatch.OBLAST_ALIASES). */
+const OBLAST_TOWN_ALIASES: Record<string, string> = {
+  'софия-град': 'софия',
+  'софия град': 'софия',
+  'софийска': 'софия област',
+  'софия-област': 'софия област',
+  'софийска област': 'софия област',
+};
+
 // Extract major towns for a location string that looks like "област Ловеч" or "Ловеч".
 // Returns an empty array for city-level locations (no expansion needed).
 function getOblastTowns(location: string): string[] {
   // Match "област X" or "oblast X" (case-insensitive)
   const oblastMatch = location.match(/^(?:област|oblast)\s+(.+)$/i);
-  const key = (oblastMatch ? oblastMatch[1] : location).toLowerCase().trim();
+  const raw = (oblastMatch ? oblastMatch[1] : location).toLowerCase().trim();
+  const key = OBLAST_TOWN_ALIASES[raw] ?? raw;
   return OBLAST_TOWNS[key] ?? [];
 }
 

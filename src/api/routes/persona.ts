@@ -4,6 +4,16 @@ import { getQueue, enqueueDiscoverJob } from '../../lib/queue';
 import { requireAuth, requireVerified } from '../../middleware/auth';
 import { buildDiscoveryKey } from '../../services/discovery/discoveryKey';
 import { parseEmailLanguage } from '../../lib/emailLanguage';
+import {
+  BULGARIAN_OBLASTS,
+  ALLOWED_MAX_RESULTS,
+  isNationwideLocation,
+  isValidOblastLocation,
+  findOblastByLocation,
+  nationwideDisplayName,
+  parseAllowedMaxResults,
+} from '../../services/discovery/oblasts';
+import type { NationwideSearchQuery, RegionRunStatus } from '../../lib/nationwideBudget';
 
 const router = Router();
 
@@ -26,15 +36,16 @@ const router = Router();
  *                 example: "детски градини"
  *               location:
  *                 type: string
+ *                 description: One of the 28 oblast location strings, or "all" for nationwide
  *                 example: "област Ловеч"
  *               keywords:
  *                 type: string
  *                 example: "частни"
  *               maxResults:
  *                 type: integer
- *                 default: 20
- *                 minimum: 5
- *                 maximum: 50
+ *                 enum: [50, 100, 200, 300, 500]
+ *                 default: 50
+ *                 description: Cap for a single oblast, or country-wide total when location is "all"
  *               emailLanguage:
  *                 type: string
  *                 enum: [bg, en, website]
@@ -72,11 +83,30 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
     return;
   }
 
-  const maxResults = Math.min(Math.max(parseInt(String(rawMax ?? 50), 10) || 50, 5), 60);
+  const locationRaw = location.trim();
+  const nationwide = isNationwideLocation(locationRaw);
+
+  if (!nationwide && !isValidOblastLocation(locationRaw)) {
+    res.status(400).json({
+      error: 'location must be one of the 28 Bulgarian oblasts or "all"',
+      allowed: BULGARIAN_OBLASTS.map((o) => o.location),
+    });
+    return;
+  }
+
+  const maxResults = parseAllowedMaxResults(rawMax ?? 50);
+  if (maxResults === null) {
+    res.status(400).json({
+      error: `maxResults must be one of: ${ALLOWED_MAX_RESULTS.join(', ')}`,
+      allowed: [...ALLOWED_MAX_RESULTS],
+    });
+    return;
+  }
+
   const tenantId = req.user.tenantId;
 
   try {
-    // Quota check against the requested maxResults
+    // Quota check against the requested maxResults (country total when nationwide)
     const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } });
 
     const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -114,8 +144,77 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
       resolvedTemplateId = defaultTmpl?.id ?? null;
     }
 
-    const displayName = `${persona.trim()} – ${location.trim()}`;
-    const discoveryKey = buildDiscoveryKey(persona.trim(), location.trim(), keywords?.trim());
+    const queue = await getQueue();
+    const keywordsTrimmed = keywords?.trim() ?? '';
+
+    if (nationwide) {
+      const displayLocation = nationwideDisplayName();
+      const displayName = `${persona.trim()} – ${displayLocation}`;
+      // Batch-level key is "цяла българия" so this row is never reused as a
+      // single-oblast cache hit. Each region job still builds its own oblast key.
+      const discoveryKey = buildDiscoveryKey(persona.trim(), 'цяла българия', keywordsTrimmed);
+
+      const regionStatus: Record<string, RegionRunStatus> = {};
+      for (const o of BULGARIAN_OBLASTS) {
+        regionStatus[o.id] = 'pending';
+      }
+
+      const searchQuery: NationwideSearchQuery = {
+        persona: persona.trim(),
+        location: displayLocation,
+        keywords: keywordsTrimmed,
+        maxResults,
+        emailLanguage,
+        nationwide: true,
+        budgetRemaining: maxResults,
+        regionsTotal: BULGARIAN_OBLASTS.length,
+        regionsFinished: 0,
+        regionStatus,
+        regionErrors: {},
+      };
+
+      const batch = await prisma.crawlBatch.create({
+        data: {
+          tenantId,
+          fileName: displayName,
+          sourceType: 'PERSONA_SEARCH',
+          searchQuery: searchQuery as object,
+          discoveryKey,
+          status: 'PROCESSING',
+          totalCompanies: 0,
+          ...(resolvedTemplateId ? { templateId: resolvedTemplateId } : {}),
+        },
+      });
+
+      for (const oblast of BULGARIAN_OBLASTS) {
+        await enqueueDiscoverJob(
+          {
+            batchId: batch.id,
+            tenantId,
+            persona: persona.trim(),
+            location: oblast.location,
+            keywords: keywordsTrimmed || undefined,
+            // Per-job maxResults is a soft hint; the worker reclaims a fair share
+            // from budgetRemaining under a row lock before discovery runs.
+            maxResults,
+            forceRecrawl: Boolean(force_recrawl),
+            templateId: resolvedTemplateId ?? undefined,
+            emailLanguage,
+            regionId: oblast.id,
+            nationwide: true,
+          },
+          queue,
+        );
+      }
+
+      res.status(201).json({ batchId: batch.id, message: 'Nationwide search started' });
+      return;
+    }
+
+    // ── Single oblast ─────────────────────────────────────────────────────────
+    const oblast = findOblastByLocation(locationRaw)!;
+    const displayName = `${persona.trim()} – ${oblast.labelBg}`;
+    const discoveryKey = buildDiscoveryKey(persona.trim(), oblast.location, keywordsTrimmed);
 
     const batch = await prisma.crawlBatch.create({
       data: {
@@ -124,8 +223,8 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
         sourceType: 'PERSONA_SEARCH',
         searchQuery: {
           persona: persona.trim(),
-          location: location.trim(),
-          keywords: keywords?.trim() ?? '',
+          location: oblast.location,
+          keywords: keywordsTrimmed,
           maxResults,
           emailLanguage,
         },
@@ -136,20 +235,19 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
       },
     });
 
-    const queue = await getQueue();
     await enqueueDiscoverJob(
       {
         batchId: batch.id,
         tenantId,
         persona: persona.trim(),
-        location: location.trim(),
-        keywords: keywords?.trim(),
+        location: oblast.location,
+        keywords: keywordsTrimmed || undefined,
         maxResults,
         forceRecrawl: Boolean(force_recrawl),
         templateId: resolvedTemplateId ?? undefined,
         emailLanguage,
       },
-      queue
+      queue,
     );
 
     res.status(201).json({ batchId: batch.id, message: 'Search started' });

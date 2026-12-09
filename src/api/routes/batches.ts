@@ -10,6 +10,7 @@ import { getQueue, enqueueCrawlJob } from '../../lib/queue';
 import { isNonCrawlablePlatform, NON_CRAWLABLE_PLATFORM_NOTE } from '../../services/nonCrawlablePlatforms';
 import { checkFreshness } from '../../lib/freshness';
 import {
+  applyNationwideHold,
   computeProgress,
   getBatchCounts,
   getBatchCountsMany,
@@ -137,8 +138,13 @@ router.get('/', requireAuth, async (req: Request, res: Response): Promise<void> 
     const counts = await getBatchCountsMany(tenantId, batches.map(b => b.id));
 
     res.json(batches.map(batch => {
-      const progress = computeProgress(batch.status, counts.get(batch.id) ?? { total: 0, done: 0 });
-      // Only the numeric fields — the persisted status wins on read.
+      const progress = applyNationwideHold(
+        computeProgress(batch.status, counts.get(batch.id) ?? { total: 0, done: 0 }),
+        batch.searchQuery,
+      );
+      // Only the numeric fields — the persisted status wins on read (unless a
+      // nationwide hold forces PROCESSING via applyNationwideHold's status field,
+      // which we do not overwrite status with here).
       return {
         ...batch,
         totalCompanies:       progress.totalCompanies,
@@ -459,7 +465,10 @@ router.get('/:id', requireAuth, async (req: Request, res: Response): Promise<voi
     }
 
     // Derived from live rows, identical to what GET /batches returns for this batch.
-    const progress = computeProgress(batch.status, await getBatchCounts(tenantId, id));
+    const progress = applyNationwideHold(
+      computeProgress(batch.status, await getBatchCounts(tenantId, id)),
+      batch.searchQuery,
+    );
 
     res.json({
       ...batch,

@@ -5,6 +5,10 @@ import { rawProfileCacheDecision } from '../lib/rawProfileCache';
 import { getQueue, QUEUES, CrawlCompanyPayload, DiscoverPersonaPayload, PersonalizeCompanyPayload, enqueueCrawlJob, enqueuePersonalizeJob, stopQueue } from '../lib/queue';
 import { prisma } from '../lib/prisma';
 import { refreshBatchProgress } from '../lib/batchProgress';
+import {
+  claimNationwideRegion,
+  finishNationwideRegion,
+} from '../lib/nationwideRegionState';
 import { crawlCompanyDetailed, detectBotProtection, BOT_CRAWL_NOTE } from './crawl';
 import { crawlNoteFor } from './crawlErrors';
 import { extractProfile, isGenericAuthName, detectWebsiteLanguage } from '../services/extraction';
@@ -549,17 +553,27 @@ async function enqueueCrawlsFromEntries(
   emailLanguage?: EmailLanguagePreference,
   /** Carried into each crawl job so the result can be verified against the search. */
   searchContext?: { persona: string; location: string },
-): Promise<void> {
+  /**
+   * When true (nationwide region job), an empty result must NOT mark the parent
+   * batch COMPLETED — sibling regions may still be running.
+   */
+  holdCompletion?: boolean,
+): Promise<number> {
   const crawlable = entries
     .filter(e => !e.domain.endsWith('.local') && !isNonCrawlablePlatform(e.domain))
     .slice(0, limit);
 
   if (crawlable.length === 0) {
-    await prisma.crawlBatch.update({
-      where: { id: batchId },
-      data:  { status: 'COMPLETED', totalCompanies: 0, completionPercentage: 100 },
-    });
-    return;
+    if (!holdCompletion) {
+      await prisma.crawlBatch.update({
+        where: { id: batchId },
+        data:  { status: 'COMPLETED', totalCompanies: 0, completionPercentage: 100 },
+      });
+    } else {
+      await refreshBatchProgress(batchId, tenantId);
+    }
+    // Return shape: [jobsEnqueued, companiesSeeded]
+    return 0;
   }
 
   // ── Phase 1: upsert every Company row ───────────────────────────────────────
@@ -600,7 +614,7 @@ async function enqueueCrawlsFromEntries(
   // One createMany, after the reset — progress is derived from these rows, so they must
   // become visible all at once and only once their crawlStatus is accurate. A read landing
   // before this sees total=0 (→ 0%, PROCESSING) rather than a spuriously complete batch.
-  await prisma.tenantCompany.createMany({
+  const seeded = await prisma.tenantCompany.createMany({
     data: companies.map(c => ({ tenantId, companyId: c.id, sourceBatchId: batchId })),
     skipDuplicates: true,
   });
@@ -634,22 +648,81 @@ async function enqueueCrawlsFromEntries(
 
   await refreshBatchProgress(batchId, tenantId);
 
-  console.log(`[worker/discover] enqueued=${jobsEnqueued} skippedFresh=${skippedFresh} for batch ${batchId}`);
+  console.log(
+    `[worker/discover] enqueued=${jobsEnqueued} seeded=${seeded.count} ` +
+    `skippedFresh=${skippedFresh} for batch ${batchId}`,
+  );
+  // Nationwide budget deducts newly seeded companies (not crawl jobs), so a
+  // duplicate found in a later region does not burn the country cap twice.
+  return seeded.count;
+}
+
+async function finalizeNationwideIfComplete(
+  batchId: string,
+  tenantId: string,
+  finish: { allDone: boolean; allFailed: boolean },
+): Promise<void> {
+  if (!finish.allDone) {
+    await refreshBatchProgress(batchId, tenantId);
+    return;
+  }
+
+  const counts = await prisma.tenantCompany.count({
+    where: { tenantId, sourceBatchId: batchId, excluded: false },
+  });
+
+  if (counts === 0) {
+    if (finish.allFailed) {
+      await prisma.crawlBatch.update({
+        where: { id: batchId },
+        data: { status: 'FAILED', totalCompanies: 0, completionPercentage: 0 },
+      });
+    } else {
+      await prisma.crawlBatch.update({
+        where: { id: batchId },
+        data: { status: 'COMPLETED', totalCompanies: 0, completionPercentage: 100 },
+      });
+    }
+    return;
+  }
+
+  // Companies seeded — normal crawl-driven progress may now complete the batch.
+  await refreshBatchProgress(batchId, tenantId);
 }
 
 async function processDiscoverJob(
   job: PgBoss.JobWithMetadata<DiscoverPersonaPayload>
 ): Promise<void> {
-  const { batchId, tenantId, persona, location, keywords, maxResults, forceRecrawl, templateId, emailLanguage } = job.data;
-  console.log(`[worker/discover] starting discovery: "${persona}" in "${location}"`);
+  const {
+    batchId, tenantId, persona, location, keywords, maxResults, forceRecrawl,
+    templateId, emailLanguage, regionId, nationwide,
+  } = job.data;
+  console.log(`[worker/discover] starting discovery: "${persona}" in "${location}"` +
+    (nationwide && regionId ? ` [nationwide region=${regionId}]` : ''));
   const emailLanguagePref = parseEmailLanguage(emailLanguage);
 
-  const limit      = maxResults ?? 50;
+  let limit = maxResults ?? 50;
+  let claimedShare = limit;
+  const isNationwideRegion = Boolean(nationwide && regionId);
+
+  if (isNationwideRegion) {
+    const claim = await claimNationwideRegion(batchId, regionId!);
+    if (claim.skip) {
+      console.log(`[worker/discover] skipping region ${regionId} (already finished or aborted)`);
+      return;
+    }
+    claimedShare = claim.share;
+    limit = claimedShare;
+    console.log(`[worker/discover] region ${regionId} claimed share=${claimedShare}`);
+  }
+
   const crawlQueue = await getQueue();
 
   try {
     // ── Discovery cache check ─────────────────────────────────────────────────
     const discoveryKey = buildDiscoveryKey(persona, location, keywords);
+
+    let companiesSeeded = 0;
 
     if (forceRecrawl) {
       console.log(`[discovery-cache] bypassed because force_recrawl=true`);
@@ -661,18 +734,31 @@ async function processDiscoverJob(
         const copied = await copyCandidatesToBatch(cachedBatch.id, batchId);
         console.log(`[discovery-cache] copied ${copied} candidates to batch=${batchId}`);
 
+        // Read KEPT from the SOURCE cache batch — not the target. A nationwide
+        // parent already holds candidates from earlier regions; enqueueing those
+        // again would burn this region's share of the country cap.
         const keptRows = await prisma.discoveryCandidate.findMany({
-          where:  { batchId, status: 'KEPT' },
+          where:  { batchId: cachedBatch.id, status: 'KEPT' },
           select: { domain: true, orgName: true, title: true },
         });
 
         // Only KEPT rows are enqueued — REVIEW ones stay waiting for the user,
         // exactly as they would on a fresh run.
-        await enqueueCrawlsFromEntries(
+        companiesSeeded = await enqueueCrawlsFromEntries(
           keptRows.map(r => ({ domain: r.domain, name: r.orgName ?? r.title })),
           batchId, tenantId, limit, forceRecrawl ?? false, templateId, crawlQueue, emailLanguagePref,
           { persona, location },
+          isNationwideRegion,
         );
+
+        if (isNationwideRegion) {
+          const finish = await finishNationwideRegion(batchId, regionId!, {
+            status: 'done',
+            used: companiesSeeded,
+            claimed: claimedShare,
+          });
+          await finalizeNationwideIfComplete(batchId, tenantId, finish);
+        }
         return;
       }
 
@@ -685,7 +771,7 @@ async function processDiscoverJob(
       persona,
       location,
       keywords,
-      maxResults,
+      maxResults: limit,
     });
 
     // ── Persist every candidate with its decision, for UI transparency ────────
@@ -757,10 +843,20 @@ async function processDiscoverJob(
 
     // Only accepted candidates are crawled. Review ones wait in the "For review"
     // tab until the user includes them — that is the point of the tier.
-    await enqueueCrawlsFromEntries(
+    companiesSeeded = await enqueueCrawlsFromEntries(
       acceptedEntries, batchId, tenantId, limit, forceRecrawl ?? false, templateId, crawlQueue, emailLanguagePref,
       { persona, location },
+      isNationwideRegion,
     );
+
+    if (isNationwideRegion) {
+      const finish = await finishNationwideRegion(batchId, regionId!, {
+        status: 'done',
+        used: companiesSeeded,
+        claimed: claimedShare,
+      });
+      await finalizeNationwideIfComplete(batchId, tenantId, finish);
+    }
 
   } catch (err) {
     if (err instanceof SearchProviderError) {
@@ -769,6 +865,19 @@ async function processDiscoverJob(
         `[worker/discover] provider error HTTP ${err.statusCode} for batch ${batchId} ` +
         `— query="${err.query}" — ${errorNote}`,
       );
+
+      if (isNationwideRegion) {
+        const finish = await finishNationwideRegion(batchId, regionId!, {
+          status: 'failed',
+          used: 0,
+          claimed: claimedShare,
+          error: errorNote,
+          providerAbort: true,
+        });
+        await finalizeNationwideIfComplete(batchId, tenantId, finish);
+        return;
+      }
+
       const batchRecord = await prisma.crawlBatch.findUnique({
         where: { id: batchId },
         select: { searchQuery: true },
@@ -782,6 +891,19 @@ async function processDiscoverJob(
     }
 
     console.error('[worker/discover] failed:', err);
+
+    if (isNationwideRegion) {
+      const finish = await finishNationwideRegion(batchId, regionId!, {
+        status: 'failed',
+        used: 0,
+        claimed: claimedShare,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      await finalizeNationwideIfComplete(batchId, tenantId, finish);
+      // Do not rethrow — sibling regions should continue. The region is recorded as failed.
+      return;
+    }
+
     await prisma.crawlBatch.update({
       where: { id: batchId },
       data:  { status: 'FAILED' },

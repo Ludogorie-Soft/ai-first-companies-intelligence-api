@@ -180,9 +180,9 @@ describe('gazetteer integrity', () => {
   test('every query-expansion town is a settlement the matcher knows', () => {
     // OBLAST_TOWNS (discovery.ts) is ordered by population and drives which towns
     // get their own search query; OBLAST_SEATS (here) is the complete set used for
-    // matching. They are separate on purpose — OBLAST_TOWNS treats "софия" as the
-    // capital plus its surrounding oblast, which the gazetteer keeps apart. This
-    // test stops the two from drifting into typos or invented names.
+    // matching. They are separate on purpose — Sofia city and Sofia province each
+    // have their own OBLAST_TOWNS entry to match the gazetteer split. This test
+    // stops the two from drifting into typos or invented names.
     for (const towns of Object.values(OBLAST_TOWNS)) {
       for (const town of towns) {
         expect({ town, known: knownSettlement(town) }).toEqual({ town, known: true });
@@ -198,5 +198,11 @@ describe('gazetteer integrity', () => {
 
   test('all 28 oblasts are present', () => {
     expect(Object.keys(OBLAST_SEATS)).toHaveLength(28);
+  });
+
+  test('sofia city and sofia province are split in the query table', () => {
+    expect(OBLAST_TOWNS['софия']).toEqual(['София']);
+    expect(OBLAST_TOWNS['софия област']).toContain('Ботевград');
+    expect(OBLAST_TOWNS['софия област']).not.toContain('София');
   });
 });

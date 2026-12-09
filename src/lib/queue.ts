@@ -35,6 +35,14 @@ export interface DiscoverPersonaPayload {
   forceRecrawl?: boolean;
   templateId?: string;
   emailLanguage?: EmailLanguagePreference;
+  /**
+   * Set only for nationwide (Цяла България) fan-out jobs. Identifies which of the
+   * 28 oblasts this job covers so the worker can claim budget and record status
+   * against the parent batch's searchQuery JSON.
+   */
+  regionId?: string;
+  /** True when this job is one of the 28 regions under a nationwide batch. */
+  nationwide?: boolean;
 }
 
 export interface PersonalizeCompanyPayload {

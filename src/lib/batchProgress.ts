@@ -1,5 +1,6 @@
 import { prisma } from './prisma';
 import type { BatchStatus, CrawlStatus } from '@prisma/client';
+import { nationwideDiscoveryPending } from './nationwideRegionState';
 
 /**
  * Batch progress is DERIVED, never accumulated.
@@ -36,6 +37,22 @@ export interface BatchProgress {
   processedCompanies: number;
   completionPercentage: number;
   status: BatchStatus;
+}
+
+/**
+ * Caps a derived progress snapshot while a nationwide batch still has oblast
+ * discovery jobs outstanding. Pure — callers pass searchQuery from the row.
+ */
+export function applyNationwideHold(
+  progress: BatchProgress,
+  searchQuery: unknown,
+): BatchProgress {
+  if (!nationwideDiscoveryPending(searchQuery)) return progress;
+  return {
+    ...progress,
+    status: 'PROCESSING',
+    completionPercentage: Math.min(progress.completionPercentage, 99),
+  };
 }
 
 /**
@@ -151,7 +168,7 @@ export async function refreshBatchProgress(
 ): Promise<BatchProgress | null> {
   const batch = await prisma.crawlBatch.findUnique({
     where: { id: batchId },
-    select: { status: true },
+    select: { status: true, searchQuery: true },
   });
 
   if (!batch) {
@@ -160,7 +177,11 @@ export async function refreshBatchProgress(
   }
   if (TERMINAL_BATCH_STATUSES.includes(batch.status)) return null;
 
-  const progress = computeProgress(batch.status, await getBatchCounts(tenantId, batchId));
+  const raw = computeProgress(batch.status, await getBatchCounts(tenantId, batchId));
+  // Nationwide batches must stay PROCESSING while oblast discovery jobs are still
+  // running — otherwise the first empty region, or crawls that finish before the
+  // remaining 27 regions start, would mark the whole row COMPLETED.
+  const progress = applyNationwideHold(raw, batch.searchQuery);
 
   try {
     await prisma.crawlBatch.update({

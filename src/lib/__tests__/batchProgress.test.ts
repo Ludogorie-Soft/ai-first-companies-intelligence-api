@@ -1,4 +1,5 @@
 import {
+  applyNationwideHold,
   computeProgress,
   getBatchCounts,
   getBatchCountsMany,
@@ -145,6 +146,78 @@ describe('getBatchCounts', () => {
         company: { crawlStatus: { in: TERMINAL_CRAWL_STATUSES } },
       },
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// applyNationwideHold — nationwide batches must not complete mid-discovery
+// ---------------------------------------------------------------------------
+
+describe('applyNationwideHold', () => {
+  const doneProgress = {
+    totalCompanies: 10,
+    processedCompanies: 10,
+    completionPercentage: 100,
+    status: 'COMPLETED' as const,
+  };
+
+  test('holds PROCESSING while oblast discovery is still running', () => {
+    const held = applyNationwideHold(doneProgress, {
+      nationwide: true,
+      regionsTotal: 28,
+      regionsFinished: 3,
+      regionStatus: {},
+      budgetRemaining: 40,
+      persona: 'x',
+      location: 'Цяла България',
+    });
+    expect(held.status).toBe('PROCESSING');
+    expect(held.completionPercentage).toBeLessThanOrEqual(99);
+  });
+
+  test('does not hold once all regions have checked in', () => {
+    const released = applyNationwideHold(doneProgress, {
+      nationwide: true,
+      regionsTotal: 28,
+      regionsFinished: 28,
+      regionStatus: {},
+      budgetRemaining: 0,
+      persona: 'x',
+      location: 'Цяла България',
+    });
+    expect(released).toEqual(doneProgress);
+  });
+
+  test('is a no-op for single-oblast / upload batches', () => {
+    expect(applyNationwideHold(doneProgress, { persona: 'x', location: 'област Ловеч' })).toEqual(
+      doneProgress,
+    );
+    expect(applyNationwideHold(doneProgress, null)).toEqual(doneProgress);
+  });
+});
+
+describe('refreshBatchProgress nationwide hold', () => {
+  test('writes PROCESSING even when all seeded companies are done and regions remain', async () => {
+    mockBatchFindOne.mockResolvedValue({
+      status: 'PROCESSING',
+      searchQuery: {
+        nationwide: true,
+        regionsTotal: 28,
+        regionsFinished: 1,
+        regionStatus: {},
+        budgetRemaining: 48,
+        persona: 'x',
+        location: 'Цяла България',
+      },
+    });
+    mockCount.mockResolvedValueOnce(5).mockResolvedValueOnce(5);
+    mockBatchUpdate.mockResolvedValue({});
+
+    const progress = await refreshBatchProgress('b1', 't1');
+
+    expect(progress?.status).toBe('PROCESSING');
+    expect(mockBatchUpdate.mock.calls[0][0].data.status).toBe('PROCESSING');
+    expect(mockBatchUpdate.mock.calls[0][0].data.completionPercentage).toBeLessThanOrEqual(99);
   });
 });
 
