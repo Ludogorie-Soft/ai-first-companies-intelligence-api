@@ -50,8 +50,14 @@ export const BULGARIAN_OBLASTS: readonly OblastOption[] = [
   { id: 'ямбол',          labelBg: 'Ямбол',               labelEn: 'Yambol',               location: 'област Ямбол' },
 ] as const;
 
-export const ALLOWED_MAX_RESULTS = [50, 100, 200, 300, 500] as const;
-export type AllowedMaxResults = (typeof ALLOWED_MAX_RESULTS)[number];
+/** Caps for a single oblast search. */
+export const OBLAST_MAX_RESULTS = [10, 20, 30, 50] as const;
+/** Caps for a nationwide (Цяла България) search — country-wide total. */
+export const NATIONWIDE_MAX_RESULTS = [50, 100, 200, 300, 500] as const;
+
+export type OblastMaxResults = (typeof OBLAST_MAX_RESULTS)[number];
+export type NationwideMaxResults = (typeof NATIONWIDE_MAX_RESULTS)[number];
+export type AllowedMaxResults = OblastMaxResults | NationwideMaxResults;
 
 const LOCATION_SET = new Set(BULGARIAN_OBLASTS.map((o) => o.location));
 const LOCATION_BY_ID = new Map(BULGARIAN_OBLASTS.map((o) => [o.id, o]));
@@ -73,12 +79,18 @@ export function findOblastById(id: string): OblastOption | undefined {
   return LOCATION_BY_ID.get(id);
 }
 
-export function parseAllowedMaxResults(raw: unknown): AllowedMaxResults | null {
+export function allowedMaxResultsFor(nationwide: boolean): readonly number[] {
+  return nationwide ? NATIONWIDE_MAX_RESULTS : OBLAST_MAX_RESULTS;
+}
+
+export function parseAllowedMaxResults(
+  raw: unknown,
+  nationwide: boolean,
+): AllowedMaxResults | null {
   const n = typeof raw === 'number' ? raw : parseInt(String(raw ?? ''), 10);
   if (!Number.isFinite(n)) return null;
-  return (ALLOWED_MAX_RESULTS as readonly number[]).includes(n)
-    ? (n as AllowedMaxResults)
-    : null;
+  const allowed = allowedMaxResultsFor(nationwide);
+  return allowed.includes(n) ? (n as AllowedMaxResults) : null;
 }
 
 export function nationwideDisplayName(): string {

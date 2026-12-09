@@ -6,7 +6,9 @@ import { buildDiscoveryKey } from '../../services/discovery/discoveryKey';
 import { parseEmailLanguage } from '../../lib/emailLanguage';
 import {
   BULGARIAN_OBLASTS,
-  ALLOWED_MAX_RESULTS,
+  OBLAST_MAX_RESULTS,
+  NATIONWIDE_MAX_RESULTS,
+  allowedMaxResultsFor,
   isNationwideLocation,
   isValidOblastLocation,
   findOblastByLocation,
@@ -43,9 +45,9 @@ const router = Router();
  *                 example: "частни"
  *               maxResults:
  *                 type: integer
- *                 enum: [50, 100, 200, 300, 500]
- *                 default: 50
- *                 description: Cap for a single oblast, or country-wide total when location is "all"
+ *                 description: >
+ *                   Single oblast — one of 10, 20, 30, 50 (default 20).
+ *                   Nationwide ("all") — one of 50, 100, 200, 300, 500 (default 50); country-wide total.
  *               emailLanguage:
  *                 type: string
  *                 enum: [bg, en, website]
@@ -94,11 +96,16 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
     return;
   }
 
-  const maxResults = parseAllowedMaxResults(rawMax ?? 50);
+  const defaultMax = nationwide ? 50 : 20;
+  const allowedCaps = allowedMaxResultsFor(nationwide);
+  const maxResults = parseAllowedMaxResults(rawMax ?? defaultMax, nationwide);
   if (maxResults === null) {
     res.status(400).json({
-      error: `maxResults must be one of: ${ALLOWED_MAX_RESULTS.join(', ')}`,
-      allowed: [...ALLOWED_MAX_RESULTS],
+      error: `maxResults must be one of: ${allowedCaps.join(', ')}`,
+      allowed: [...allowedCaps],
+      nationwide,
+      oblastAllowed: [...OBLAST_MAX_RESULTS],
+      nationwideAllowed: [...NATIONWIDE_MAX_RESULTS],
     });
     return;
   }

@@ -1,6 +1,7 @@
 import {
   BULGARIAN_OBLASTS,
-  ALLOWED_MAX_RESULTS,
+  OBLAST_MAX_RESULTS,
+  NATIONWIDE_MAX_RESULTS,
   isNationwideLocation,
   isValidOblastLocation,
   findOblastByLocation,
@@ -43,20 +44,36 @@ describe('nationwide location', () => {
 });
 
 describe('parseAllowedMaxResults', () => {
-  test('accepts only the five allowed caps', () => {
-    for (const n of ALLOWED_MAX_RESULTS) {
-      expect(parseAllowedMaxResults(n)).toBe(n);
-      expect(parseAllowedMaxResults(String(n))).toBe(n);
+  test('single oblast accepts 10 / 20 / 30 / 50', () => {
+    for (const n of OBLAST_MAX_RESULTS) {
+      expect(parseAllowedMaxResults(n, false)).toBe(n);
+      expect(parseAllowedMaxResults(String(n), false)).toBe(n);
     }
   });
 
-  test('rejects values outside the allow-list (including the old 10/20/30/60)', () => {
-    expect(parseAllowedMaxResults(10)).toBeNull();
-    expect(parseAllowedMaxResults(20)).toBeNull();
-    expect(parseAllowedMaxResults(30)).toBeNull();
-    expect(parseAllowedMaxResults(60)).toBeNull();
-    expect(parseAllowedMaxResults(75)).toBeNull();
-    expect(parseAllowedMaxResults(undefined)).toBeNull();
-    expect(parseAllowedMaxResults('abc')).toBeNull();
+  test('nationwide accepts 50 / 100 / 200 / 300 / 500', () => {
+    for (const n of NATIONWIDE_MAX_RESULTS) {
+      expect(parseAllowedMaxResults(n, true)).toBe(n);
+    }
+  });
+
+  test('single oblast rejects nationwide-only caps', () => {
+    expect(parseAllowedMaxResults(100, false)).toBeNull();
+    expect(parseAllowedMaxResults(200, false)).toBeNull();
+    expect(parseAllowedMaxResults(300, false)).toBeNull();
+    expect(parseAllowedMaxResults(500, false)).toBeNull();
+  });
+
+  test('nationwide rejects oblast-only caps below 50', () => {
+    expect(parseAllowedMaxResults(10, true)).toBeNull();
+    expect(parseAllowedMaxResults(20, true)).toBeNull();
+    expect(parseAllowedMaxResults(30, true)).toBeNull();
+  });
+
+  test('rejects nonsense values in either mode', () => {
+    expect(parseAllowedMaxResults(60, false)).toBeNull();
+    expect(parseAllowedMaxResults(60, true)).toBeNull();
+    expect(parseAllowedMaxResults(undefined, false)).toBeNull();
+    expect(parseAllowedMaxResults('abc', true)).toBeNull();
   });
 });
