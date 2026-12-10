@@ -14,6 +14,8 @@ import {
   computeProgress,
   getBatchCounts,
   getBatchCountsMany,
+  getReviewCount,
+  getReviewCountsMany,
   refreshBatchProgress,
 } from '../../lib/batchProgress';
 import { requireAuth, requireVerified } from '../../middleware/auth';
@@ -135,7 +137,11 @@ router.get('/', requireAuth, async (req: Request, res: Response): Promise<void> 
 
     // Progress is derived, never read from the stored counters — see lib/batchProgress.ts.
     // Two grouped queries for the whole page, not one per batch.
-    const counts = await getBatchCountsMany(tenantId, batches.map(b => b.id));
+    const batchIds = batches.map(b => b.id);
+    const [counts, reviewCounts] = await Promise.all([
+      getBatchCountsMany(tenantId, batchIds),
+      getReviewCountsMany(batchIds),
+    ]);
 
     res.json(batches.map(batch => {
       const progress = applyNationwideHold(
@@ -145,11 +151,13 @@ router.get('/', requireAuth, async (req: Request, res: Response): Promise<void> 
       // Only the numeric fields — the persisted status wins on read (unless a
       // nationwide hold forces PROCESSING via applyNationwideHold's status field,
       // which we do not overwrite status with here).
+      // reviewCount is the "За преглед" tab; totalCompanies is the approved results.
       return {
         ...batch,
         totalCompanies:       progress.totalCompanies,
         processedCompanies:   progress.processedCompanies,
         completionPercentage: progress.completionPercentage,
+        reviewCount:          reviewCounts.get(batch.id) ?? 0,
       };
     }));
   } catch (err) {
@@ -465,8 +473,12 @@ router.get('/:id', requireAuth, async (req: Request, res: Response): Promise<voi
     }
 
     // Derived from live rows, identical to what GET /batches returns for this batch.
+    const [progressCounts, reviewCount] = await Promise.all([
+      getBatchCounts(tenantId, id),
+      getReviewCount(id),
+    ]);
     const progress = applyNationwideHold(
-      computeProgress(batch.status, await getBatchCounts(tenantId, id)),
+      computeProgress(batch.status, progressCounts),
       batch.searchQuery,
     );
 
@@ -475,6 +487,7 @@ router.get('/:id', requireAuth, async (req: Request, res: Response): Promise<voi
       totalCompanies:       progress.totalCompanies,
       processedCompanies:   progress.processedCompanies,
       completionPercentage: progress.completionPercentage,
+      reviewCount,
     });
   } catch (err) {
     console.error('[batches/:id]', err);

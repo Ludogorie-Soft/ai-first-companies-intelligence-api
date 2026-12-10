@@ -158,6 +158,33 @@ export async function getBatchCountsMany(
 }
 
 /**
+ * Candidates waiting in the "За преглед" tab, one count per batch.
+ * One grouped query for the list page — same rule as getBatchCountsMany.
+ */
+export async function getReviewCountsMany(
+  batchIds: string[],
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (batchIds.length === 0) return out;
+  for (const id of batchIds) out.set(id, 0);
+
+  const rows = await prisma.discoveryCandidate.groupBy({
+    by: ['batchId'],
+    where: { batchId: { in: batchIds }, status: 'REVIEW' },
+    _count: { _all: true },
+  });
+  for (const row of rows) out.set(row.batchId, row._count._all);
+  return out;
+}
+
+/** REVIEW candidates for one batch. Matches the count on the review tab. */
+export async function getReviewCount(batchId: string): Promise<number> {
+  return prisma.discoveryCandidate.count({
+    where: { batchId, status: 'REVIEW' },
+  });
+}
+
+/**
  * WRITE path. Recomputes from live data and persists all four fields as absolute values.
  * Idempotent, so any number of concurrent workers may call it. No-ops on terminal batches
  * (freeze) and on batches deleted mid-crawl — a missing batch must never fail a crawl job.
