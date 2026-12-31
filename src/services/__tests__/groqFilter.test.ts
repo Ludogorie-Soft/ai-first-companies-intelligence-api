@@ -1,5 +1,22 @@
-import { discoverSites, cleanSearchText } from '../discovery';
+jest.mock('../../lib/search', () => ({
+  rawSearch: jest.fn(),
+  PlaywrightSearchSkippedError: class PlaywrightSearchSkippedError extends Error {
+    reason: string;
+    query: string;
+    constructor(query: string, reason: string) {
+      super(`skipped ${query}`);
+      this.name = 'PlaywrightSearchSkippedError';
+      this.query = query;
+      this.reason = reason;
+    }
+  },
+}));
+
+import { discoverSites, cleanSearchText, SearchProviderError } from '../discovery';
 import type { DiscoveredSite } from '../discovery';
+import { rawSearch, PlaywrightSearchSkippedError } from '../../lib/search';
+
+const mockRawSearch = rawSearch as jest.MockedFunction<typeof rawSearch>;
 
 // ── cleanSearchText ───────────────────────────────────────────────────────────
 // Brave returns snippets marked up for display. Left in place, that markup reached
@@ -46,22 +63,14 @@ describe('cleanSearchText', () => {
 
 type FetchMock = jest.Mock<Promise<unknown>, [string, RequestInit?]>;
 
-const SEARCH_HOST = 'api.search.brave.com';
-const GROQ_HOST   = 'api.groq.com';
+const GROQ_HOST = 'api.groq.com';
 
-function braveResponse(count: number) {
-  return {
-    ok: true,
-    json: async () => ({
-      web: {
-        results: Array.from({ length: count }, (_, i) => ({
-          url:         `https://org${i}.bg/`,
-          title:       `Организация ${i}`,
-          description: `Описание на организация ${i}`,
-        })),
-      },
-    }),
-  };
+function searchHits(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    url:     `https://org${i}.bg/`,
+    title:   `Организация ${i}`,
+    snippet: `Описание на организация ${i}`,
+  }));
 }
 
 function groqResponse(body: unknown) {
@@ -83,10 +92,9 @@ describe('discoverSites — LLM filter behaviour', () => {
 
   beforeEach(() => {
     fetchMock = jest.fn();
+    mockRawSearch.mockReset();
     global.fetch = fetchMock as unknown as typeof fetch;
-    process.env.BRAVE_SEARCH_API_KEY = 'test-brave-key';
     process.env.GROQ_API_KEY = 'test-groq-key';
-    process.env.SEARCH_PRIMARY_PROVIDER = 'brave';
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -101,8 +109,8 @@ describe('discoverSites — LLM filter behaviour', () => {
   /** Routes search calls to a fixed result set and Groq calls through `onGroq`. */
   function route(resultCount: number, onGroq: (callIndex: number, chunkSize: number) => unknown) {
     let groqCalls = 0;
+    mockRawSearch.mockResolvedValue(searchHits(resultCount));
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.includes(SEARCH_HOST)) return braveResponse(resultCount);
       if (url.includes(GROQ_HOST)) {
         const prompt = JSON.parse(String(init?.body)).messages[0].content as string;
         // Count the "N: [domain]" lines to learn how big this chunk is.
@@ -164,8 +172,8 @@ describe('discoverSites — LLM filter behaviour', () => {
     // Chunks run concurrently, so the failing one is identified by its contents
     // rather than by call order — and its retry has to fail too for the chunk to
     // be considered degraded.
+    mockRawSearch.mockResolvedValue(searchHits(30));
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.includes(SEARCH_HOST)) return braveResponse(30);
       const prompt = JSON.parse(String(init?.body)).messages[0].content as string;
       if (prompt.includes('[org0.bg]')) throw new Error('network blew up');
       const chunkSize = (prompt.match(/^\d+: \[/gm) ?? []).length;
@@ -233,8 +241,8 @@ describe('discoverSites — LLM filter behaviour', () => {
 
   test('the prompt always carries the domain — the strongest single signal', async () => {
     let prompt = '';
+    mockRawSearch.mockResolvedValue(searchHits(2));
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.includes(SEARCH_HOST)) return braveResponse(2);
       prompt = JSON.parse(String(init?.body)).messages[0].content as string;
       return groqResponse(keepAll(2));
     });
@@ -246,8 +254,8 @@ describe('discoverSites — LLM filter behaviour', () => {
 
   test('the prompt examples are built from the persona, not hardcoded to kindergartens', async () => {
     let prompt = '';
+    mockRawSearch.mockResolvedValue(searchHits(1));
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.includes(SEARCH_HOST)) return braveResponse(1);
       prompt = JSON.parse(String(init?.body)).messages[0].content as string;
       return groqResponse(keepAll(1));
     });
@@ -287,8 +295,8 @@ describe('discoverSites — LLM filter behaviour', () => {
 
   test('the prompt offers UNSURE as a verdict', async () => {
     let prompt = '';
+    mockRawSearch.mockResolvedValue(searchHits(1));
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.includes(SEARCH_HOST)) return braveResponse(1);
       prompt = JSON.parse(String(init?.body)).messages[0].content as string;
       return groqResponse(keepAll(1));
     });
@@ -304,8 +312,8 @@ describe('discoverSites — LLM filter behaviour', () => {
 
   test('a 404 model error stops further chunks instead of failing each one', async () => {
     let groqCalls = 0;
+    mockRawSearch.mockResolvedValue(searchHits(60));
     fetchMock.mockImplementation(async (url: string) => {
-      if (url.includes(SEARCH_HOST)) return braveResponse(60);
       groqCalls++;
       return {
         ok: false,
@@ -328,8 +336,8 @@ describe('discoverSites — LLM filter behaviour', () => {
 
   test('a 429 is waited out and retried rather than degrading the chunk', async () => {
     let groqCalls = 0;
+    mockRawSearch.mockResolvedValue(searchHits(5));
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.includes(SEARCH_HOST)) return braveResponse(5);
       groqCalls++;
       if (groqCalls === 1) {
         return { ok: false, status: 429, headers: { get: () => '0' }, text: async () => 'rate limited' };
@@ -353,10 +361,9 @@ describe('discoverSites — blocklist and deduplication', () => {
 
   beforeEach(() => {
     fetchMock = jest.fn();
+    mockRawSearch.mockReset();
     global.fetch = fetchMock as unknown as typeof fetch;
-    process.env.BRAVE_SEARCH_API_KEY = 'test-brave-key';
     delete process.env.GROQ_API_KEY;
-    process.env.SEARCH_PRIMARY_PROVIDER = 'brave';
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
   });
@@ -367,12 +374,11 @@ describe('discoverSites — blocklist and deduplication', () => {
   });
 
   function withResults(results: Array<{ url: string; title?: string; description?: string }>) {
-    fetchMock.mockImplementation(async (url: string) => {
-      if (url.includes(SEARCH_HOST)) {
-        return { ok: true, json: async () => ({ web: { results } }) };
-      }
-      throw new Error(`unexpected fetch to ${url}`);
-    });
+    mockRawSearch.mockResolvedValue(results.map(r => ({
+      url: r.url,
+      title: r.title,
+      snippet: r.description,
+    })));
   }
 
   test('a municipality subdomain that hosts a real organization survives', async () => {
@@ -430,5 +436,35 @@ describe('discoverSites — blocklist and deduplication', () => {
     expect(sites[0].title).toBe('ДГ "Мир" Мездра');
     expect(sites[0].snippet).not.toContain('&quot;');
     expect(sites[0].snippet).not.toContain('quot');
+  });
+});
+
+describe('discoverSites — Playwright skip behaviour', () => {
+  beforeEach(() => {
+    mockRawSearch.mockReset();
+    delete process.env.GROQ_API_KEY;
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('continues when only some queries are skipped', async () => {
+    mockRawSearch
+      .mockRejectedValueOnce(new PlaywrightSearchSkippedError('q1', 'captcha'))
+      .mockResolvedValue([{ url: 'https://dg-slance.bg/', title: 'ДГ Слънце', snippet: 'градина' }]);
+
+    const sites = await discoverSites({ persona: 'детски градини', location: 'Мездра' });
+    expect(sites.some(s => s.domain === 'dg-slance.bg')).toBe(true);
+  });
+
+  test('fails the discovery when every query is skipped', async () => {
+    mockRawSearch.mockRejectedValue(new PlaywrightSearchSkippedError('q', 'captcha'));
+
+    await expect(discoverSites({ persona: 'детски градини', location: 'Мездра' }))
+      .rejects.toBeInstanceOf(SearchProviderError);
   });
 });

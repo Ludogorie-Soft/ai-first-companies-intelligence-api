@@ -2,6 +2,8 @@ import { locationSignal } from './discovery/locationMatch';
 import { signal } from './discovery/types';
 import type { DecisionSignal, ReasonCode } from './discovery/types';
 import { groqHeavyModel, reasoningParams } from '../lib/groqModels';
+import { rawSearch, PlaywrightSearchSkippedError } from '../lib/search';
+import { SearchProviderError as ApiSearchProviderError } from '../lib/searchProviders/types';
 
 export interface DiscoveryParams {
   persona: string;
@@ -190,127 +192,24 @@ function toDiscoveredSite(
   return { url, domain, title, snippet, status: 'kept', signals };
 }
 
-// ── Brave Search API ──────────────────────────────────────────────────────────
-// Sign up at https://api.search.brave.com — free tier: 2,000 queries/month
-// Set env var: BRAVE_SEARCH_API_KEY
+const SEARCH_RESULT_COUNT = 20;
 
-interface BraveResult {
-  url: string;
-  title?: string;
-  description?: string;
-}
-
-const BRAVE_COUNT = 20; // Brave max results per request
-
-// Status codes that indicate a billing, quota, auth, or rate-limit problem.
-// On these codes we throw SearchProviderError instead of silently returning [].
-// Returning [] would mislead the caller into thinking there are no matching sites.
-const PROVIDER_HARD_ERROR_CODES = new Set([401, 402, 403, 429]);
-
-async function fetchBraveQuery(apiKey: string, query: string): Promise<DiscoveredSite[]> {
-  const url =
-    `https://api.search.brave.com/res/v1/web/search` +
-    `?q=${encodeURIComponent(query)}&count=${BRAVE_COUNT}&country=ALL&search_lang=bg`;
-
-  const res = await fetch(url, {
-    headers: { 'Accept': 'application/json', 'X-Subscription-Token': apiKey },
-  });
-
-  if (!res.ok) {
-    let bodySnippet = '(empty)';
-    try { bodySnippet = (await res.text()).slice(0, 300); } catch { /* ignore */ }
-
-    if (PROVIDER_HARD_ERROR_CODES.has(res.status)) {
-      console.error(`[discovery] Brave hard error HTTP ${res.status} query="${query}" body=${bodySnippet}`);
-      throw new SearchProviderError(res.status, query, 'Brave Search');
-    }
-    console.warn(`[discovery] Brave soft error HTTP ${res.status} query="${query}" body=${bodySnippet}`);
-    return [];
-  }
-
-  const data = await res.json() as { web?: { results?: BraveResult[] } };
+async function fetchQuery(query: string): Promise<DiscoveredSite[]> {
+  const hits = await rawSearch(query, { num: SEARCH_RESULT_COUNT, country: 'bg', language: 'bg' });
   const results: DiscoveredSite[] = [];
 
-  for (const item of data.web?.results ?? []) {
+  for (const item of hits) {
     const domain = extractDomain(item.url);
     if (!domain) continue;
     results.push(toDiscoveredSite(
       item.url, domain,
       cleanSearchText(item.title),
-      cleanSearchText(item.description),
-      'Brave',
-    ));
-  }
-
-  return results;
-}
-
-// ── Serper.dev API ────────────────────────────────────────────────────────────
-// Alternative to Brave Search. Sign up at https://serper.dev
-// Free tier: 2,500 queries. Set env vars: SEARCH_PROVIDER=serper SERPER_API_KEY=...
-
-interface SerperResult {
-  title?: string;
-  link: string;
-  snippet?: string;
-}
-
-async function fetchSerperQuery(apiKey: string, query: string): Promise<DiscoveredSite[]> {
-  const res = await fetch('https://google.serper.dev/search', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-API-KEY': apiKey,
-    },
-    body: JSON.stringify({ q: query, gl: 'bg', hl: 'bg', num: BRAVE_COUNT }),
-  });
-
-  if (!res.ok) {
-    let bodySnippet = '(empty)';
-    try { bodySnippet = (await res.text()).slice(0, 300); } catch { /* ignore */ }
-
-    if (PROVIDER_HARD_ERROR_CODES.has(res.status)) {
-      console.error(`[discovery] Serper hard error HTTP ${res.status} query="${query}" body=${bodySnippet}`);
-      throw new SearchProviderError(res.status, query, 'Serper');
-    }
-    console.warn(`[discovery] Serper soft error HTTP ${res.status} query="${query}" body=${bodySnippet}`);
-    return [];
-  }
-
-  const data = await res.json() as { organic?: SerperResult[] };
-  const results: DiscoveredSite[] = [];
-
-  for (const item of data.organic ?? []) {
-    const domain = extractDomain(item.link);
-    if (!domain) continue;
-    results.push(toDiscoveredSite(
-      item.link, domain,
-      cleanSearchText(item.title),
       cleanSearchText(item.snippet),
-      'Serper',
+      'Google',
     ));
   }
 
   return results;
-}
-
-// ── Provider dispatch ─────────────────────────────────────────────────────────
-
-function activeProvider(): 'brave' | 'serper' {
-  const v = (
-    process.env.SEARCH_PRIMARY_PROVIDER ??
-    process.env.SEARCH_PROVIDER ??
-    'brave'
-  ).toLowerCase();
-  return v === 'serper' ? 'serper' : 'brave';
-}
-
-async function fetchQuery(query: string): Promise<DiscoveredSite[]> {
-  const provider = activeProvider();
-  if (provider === 'serper') {
-    return fetchSerperQuery(process.env.SERPER_API_KEY!, query);
-  }
-  return fetchBraveQuery(process.env.BRAVE_SEARCH_API_KEY!, query);
 }
 
 // Major towns per Bulgarian oblast, ordered by population.
@@ -402,7 +301,37 @@ function pathDepth(rawUrl: string): number {
 
 async function searchViaProvider(params: DiscoveryParams): Promise<DiscoveredSite[]> {
   const variations = buildQueryVariations(params);
-  const pages = await Promise.all(variations.map((q) => fetchQuery(q)));
+  const pages: DiscoveredSite[][] = [];
+  let skipped = 0;
+  let succeeded = 0;
+
+  // Serial on purpose: Playwright Google cannot run the old Promise.all fan-out
+  // without tripping CAPTCHAs. The provider itself also serializes searches and
+  // waits 5–10s between them.
+  for (const query of variations) {
+    try {
+      pages.push(await fetchQuery(query));
+      succeeded++;
+    } catch (err) {
+      if (err instanceof PlaywrightSearchSkippedError) {
+        skipped++;
+        console.warn(`[discovery] skipped query="${query}" reason=${err.reason}`);
+        continue;
+      }
+      if (err instanceof ApiSearchProviderError) {
+        throw new SearchProviderError(0, query, err.message);
+      }
+      throw new SearchProviderError(0, query, (err as Error).message);
+    }
+  }
+
+  if (succeeded === 0) {
+    throw new SearchProviderError(
+      503,
+      variations[0] ?? params.persona,
+      skipped > 0 ? 'Playwright Google' : 'search',
+    );
+  }
 
   // Merge and deduplicate by domain — keep ALL (blocked + kept). When the same
   // domain shows up under several URLs, keep the shallowest path: a homepage is a
@@ -853,15 +782,7 @@ async function groqRelevanceFilter(
 // persist them and the UI can show the full picture.
 
 export async function discoverSites(params: DiscoveryParams): Promise<DiscoveredSite[]> {
-  const provider = activeProvider();
-
-  if (provider === 'serper') {
-    if (!process.env.SERPER_API_KEY) throw new Error('SERPER_API_KEY is not set (SEARCH_PROVIDER=serper).');
-  } else {
-    if (!process.env.BRAVE_SEARCH_API_KEY) throw new Error('BRAVE_SEARCH_API_KEY is not set.');
-  }
-
-  console.log(`[discovery] provider=${provider} queries=${JSON.stringify(buildQueryVariations(params))}`);
+  console.log(`[discovery] provider=playwright-google queries=${JSON.stringify(buildQueryVariations(params))}`);
 
   const raw = await searchViaProvider(params);
   return groqRelevanceFilter(raw, params);

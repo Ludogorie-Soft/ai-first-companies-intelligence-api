@@ -14,7 +14,7 @@ export const FILTER_VERSION = 'v2';
  *
  * Key format: "<filterVersion>|<persona>|<location>|<keywords>"
  * Used to detect repeat searches within the 30-day freshness window
- * so we can skip expensive Serper/Groq calls.
+ * so we can skip expensive Google/Groq calls.
  */
 export function buildDiscoveryKey(
   persona: string,

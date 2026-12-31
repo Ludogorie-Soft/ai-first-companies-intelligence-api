@@ -34,7 +34,7 @@ https://ai-first-companies-intelligence-api.onrender.com/docs
 | Queue | pg-boss |
 | Crawling | Crawlee (CheerioCrawler + Playwright fallback) |
 | AI | Groq |
-| Search | Brave Search API |
+| Search | Playwright Google (`google.bg`); Serper/Brave only if Chromium cannot launch |
 | Authentication | JWT |
 | Documentation | Swagger UI |
 | Email | Nodemailer |
@@ -73,7 +73,9 @@ Optional (see `.env.example` for hybrid Vercel + Mac notes):
 ```env
 QUEUE_DATABASE_URL=
 GROQ_API_KEY=
-BRAVE_SEARCH_API_KEY=
+# Search is Playwright Google on the worker; Brave/Serper keys are launch fallbacks only
+# BRAVE_SEARCH_API_KEY=
+# SERPER_API_KEY=
 FRONTEND_URL=http://localhost:3000
 APP_URL=http://localhost:3001
 STORAGE_BASE_PATH=./storage
@@ -158,7 +160,7 @@ The HTTP API can run on **Vercel Hobby** while crawl, persona discovery, and per
 ```
 Browser / Frontend  →  Vercel (Express)  →  Neon (Prisma + pg-boss jobs)
                                               ↑
-                         Mac: npm run start:worker (Playwright, Groq, Brave)
+                         Mac: npm run start:worker (Playwright, Groq, Google search)
 ```
 
 ## Vercel (API only)
@@ -203,7 +205,7 @@ Worker `.env` essentials:
 | `DATABASE_URL` | Same Neon DB (direct or pooler for Prisma) |
 | `QUEUE_DATABASE_URL` | Neon **direct** (recommended; same as Vercel) |
 | `GROQ_API_KEY` | Crawl enrichment / personalization / campaign email |
-| `BRAVE_SEARCH_API_KEY` | Persona discovery |
+| `BRAVE_SEARCH_API_KEY` / `SERPER_API_KEY` | Optional fallback if Playwright Chromium cannot launch |
 | `WORKER_CONCURRENCY` | e.g. `5` |
 | `ENABLE_EMBEDDED_WORKER` | **Do not set** |
 

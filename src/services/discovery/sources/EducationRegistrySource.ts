@@ -10,7 +10,7 @@ const EDUCATION_KEYWORDS = [
 
 async function fetchSearchResults(query: string): Promise<Array<{ url: string; title?: string }>> {
   try {
-    // Bulgarian-specific options: routes through Brave (primary) → Serper (fallback)
+    // Bulgarian-specific options: Playwright Google, with Serper/Brave only if Chromium cannot launch
     return await rawSearch(query, { country: 'bg', language: 'bg', num: 5 });
   } catch {
     return [];

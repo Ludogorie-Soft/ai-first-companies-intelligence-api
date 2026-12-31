@@ -1,15 +1,21 @@
 // Search abstraction used by enrichment and discovery flows.
-// Active provider: Serper (SEARCH_PRIMARY_PROVIDER=serper). No fallback until SearXNG is available on production server.
-// Use cachedSearch() to avoid redundant API calls; rawSearch() bypasses the cache.
+// Primary: Playwright Google (google.bg). Serper and Brave are used only when
+// Chromium cannot launch. Use cachedSearch() to avoid redundant lookups;
+// rawSearch() bypasses the cache.
 
 import { prisma } from './prisma';
 import type { Prisma } from '@prisma/client';
 import { BraveSearchProvider } from './searchProviders/BraveSearchProvider';
 import { SerperSearchProvider } from './searchProviders/SerperSearchProvider';
-import { SearchProviderRouter } from './searchProviders/SearchProviderRouter';
-import type { SearchOptions } from './searchProviders/types';
+import {
+  getPlaywrightGoogleSearchProvider,
+  PlaywrightLaunchError,
+  PlaywrightSearchSkippedError,
+} from './searchProviders/PlaywrightGoogleSearchProvider';
+import type { SearchOptions, SearchResult } from './searchProviders/types';
 
 export type { SearchResult } from './searchProviders/types';
+export { PlaywrightLaunchError, PlaywrightSearchSkippedError };
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -17,29 +23,59 @@ function normalizeQuery(query: string): string {
   return query.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function buildRouter(): SearchProviderRouter {
-  const primaryName = (
-    process.env.SEARCH_PRIMARY_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'brave'
-  ).toLowerCase();
+async function apiFallbackSearch(query: string, options?: SearchOptions): Promise<{ results: SearchResult[]; providerUsed: string }> {
+  const errors: string[] = [];
 
-  const fallbackName = (process.env.SEARCH_FALLBACK_PROVIDER ?? 'serper').toLowerCase();
+  if (process.env.SERPER_API_KEY) {
+    try {
+      console.log(`[search] fallback_to=serper query="${query}"`);
+      const results = await new SerperSearchProvider().search(query, options);
+      return { results, providerUsed: 'serper' };
+    } catch (err) {
+      errors.push(`serper: ${(err as Error).message}`);
+      console.warn(`[search] provider=serper failed: ${(err as Error).message}`);
+    }
+  }
 
-  const providers = {
-    brave: () => new BraveSearchProvider(),
-    serper: () => new SerperSearchProvider(),
-  } as Record<string, () => BraveSearchProvider | SerperSearchProvider>;
+  if (process.env.BRAVE_SEARCH_API_KEY || process.env.BRAVE_API_KEY) {
+    try {
+      console.log(`[search] fallback_to=brave query="${query}"`);
+      const results = await new BraveSearchProvider().search(query, options);
+      return { results, providerUsed: 'brave' };
+    } catch (err) {
+      errors.push(`brave: ${(err as Error).message}`);
+      console.warn(`[search] provider=brave failed: ${(err as Error).message}`);
+    }
+  }
 
-  const primary = (providers[primaryName] ?? providers['brave'])();
-  const fallback = primaryName !== fallbackName ? (providers[fallbackName] ?? providers['serper'])() : null;
+  throw new Error(
+    errors.length > 0
+      ? `Playwright unavailable and API fallback failed (${errors.join('; ')})`
+      : 'Playwright unavailable and no Serper/Brave API keys configured',
+  );
+}
 
-  return new SearchProviderRouter(primary, fallback);
+async function searchWithFallback(
+  query: string,
+  options?: SearchOptions,
+): Promise<{ results: SearchResult[]; providerUsed: string }> {
+  try {
+    const results = await getPlaywrightGoogleSearchProvider().search(query, options);
+    return { results, providerUsed: 'playwright-google' };
+  } catch (err) {
+    if (err instanceof PlaywrightLaunchError) {
+      console.warn(`[search] ${err.message} — falling back to Serper/Brave`);
+      return apiFallbackSearch(query, options);
+    }
+    throw err;
+  }
 }
 
 /**
  * Cache-aware search. Checks SearchCache before hitting any external provider.
- * Freshness window: 7 days. On miss or stale, routes through Brave → Serper fallback.
+ * Freshness window: 7 days. On miss or stale, searches Google via Playwright.
  */
-export async function cachedSearch(query: string, options?: SearchOptions): Promise<import('./searchProviders/types').SearchResult[]> {
+export async function cachedSearch(query: string, options?: SearchOptions): Promise<SearchResult[]> {
   const normalizedQuery = normalizeQuery(query);
 
   try {
@@ -51,11 +87,11 @@ export async function cachedSearch(query: string, options?: SearchOptions): Prom
 
       if (ageMs <= SEVEN_DAYS_MS) {
         console.log(`[cache] hit query="${normalizedQuery}" age=${ageDays}d provider=${cached.providerUsed ?? 'unknown'}`);
-        return cached.results as unknown as import('./searchProviders/types').SearchResult[];
+        return cached.results as unknown as SearchResult[];
       }
 
       console.log(`[cache] stale query="${normalizedQuery}" age=${ageDays}d refreshing`);
-      const { results, providerUsed } = await buildRouter().search(query, options);
+      const { results, providerUsed } = await searchWithFallback(query, options);
       await prisma.searchCache.update({
         where: { normalizedQuery },
         data: {
@@ -69,7 +105,7 @@ export async function cachedSearch(query: string, options?: SearchOptions): Prom
     }
 
     console.log(`[cache] miss query="${normalizedQuery}"`);
-    const { results, providerUsed } = await buildRouter().search(query, options);
+    const { results, providerUsed } = await searchWithFallback(query, options);
     await prisma.searchCache.create({
       data: {
         normalizedQuery,
@@ -79,12 +115,16 @@ export async function cachedSearch(query: string, options?: SearchOptions): Prom
     });
     return results;
   } catch (err) {
+    if (err instanceof PlaywrightSearchSkippedError) {
+      console.warn(`[cache] skip query="${normalizedQuery}" reason=${err.reason}`);
+      return [];
+    }
     console.warn(`[cache] error, falling back to rawSearch: ${(err as Error).message}`);
     return rawSearch(query, options);
   }
 }
 
-export async function rawSearch(query: string, options?: SearchOptions): Promise<import('./searchProviders/types').SearchResult[]> {
-  const { results } = await buildRouter().search(query, options);
+export async function rawSearch(query: string, options?: SearchOptions): Promise<SearchResult[]> {
+  const { results } = await searchWithFallback(query, options);
   return results;
 }

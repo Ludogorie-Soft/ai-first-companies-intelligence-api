@@ -32,7 +32,7 @@ const CONFIDENCE_BY_STATUS = {
 } as const;
 
 /**
- * Wraps the existing discoverSites() (Brave / Serper search + Groq filter)
+ * Wraps the existing discoverSites() (Playwright Google search + Groq filter)
  * and maps its output to the DiscoverySourceResult interface.
  *
  * Always available as the fallback source.

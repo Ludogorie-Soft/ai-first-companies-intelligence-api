@@ -19,6 +19,13 @@ import { validateEmails } from '../services/emailValidation';
 import { validateServices, selectServicesPages } from '../services/servicesValidation';
 import { runLoginFallbackEnrichment } from '../services/loginFallbackEnrichment';
 import { DiscoveryOrchestrator, SearchProviderError } from '../services/discovery/index';
+import { closePlaywrightGoogleSearch } from '../lib/searchProviders/PlaywrightGoogleSearchProvider';
+import {
+  bindCrawlPause,
+  isCrawlPaused,
+  pauseCrawlsForDiscovery,
+  resumeCrawlsAfterDiscovery,
+} from './crawlPause';
 import { buildDiscoveryKey, FILTER_VERSION } from '../services/discovery/discoveryKey';
 import { groqModel } from '../services/discovery';
 import { findCachedDiscovery, copyCandidatesToBatch } from '../services/discovery/discoveryCache';
@@ -766,101 +773,108 @@ async function processDiscoverJob(
     }
 
     // ── Run the full hybrid discovery pipeline ────────────────────────────────
-    const orchestrator = new DiscoveryOrchestrator();
-    const { accepted, review, rejected, allCandidates } = await orchestrator.discover({
-      persona,
-      location,
-      keywords,
-      maxResults: limit,
-    });
-
-    // ── Persist every candidate with its decision, for UI transparency ────────
-    if (allCandidates.length > 0) {
-      // Build a synthetic domain for extracted orgs that have no known website.
-      // These are stored in DiscoveryCandidate for UI/export but never enqueued for crawling.
-      const rows = allCandidates.map((c) => {
-        const domain =
-          c.domain ??
-          `extracted-${Buffer.from((c.name ?? c.sourceUrl).slice(0, 40)).toString('hex').slice(0, 16)}.local`;
-
-        const isNcp     = !!c.domain && isNonCrawlablePlatform(c.domain);
-        const wasBlocked = c.pageType === 'IRRELEVANT' && !c.extractedFromUrl;
-        const decision  = c.decision;
-
-        if (isNcp) {
-          console.log(`[platform] detected ${domain}`);
-          platformMetrics.nonCrawlableRejected++;
-        }
-
-        // A platform we cannot crawl and a blocklisted domain are terminal states
-        // that outrank the verdict — there is nothing for a human to review.
-        const status: 'KEPT' | 'REVIEW' | 'FILTERED' | 'BLOCKED' =
-            wasBlocked                     ? 'BLOCKED'
-          : isNcp                          ? 'FILTERED'
-          : decision?.verdict === 'ACCEPT' ? 'KEPT'
-          : decision?.verdict === 'REVIEW' ? 'REVIEW'
-          :                                  'FILTERED';
-
-        // The reason is stored for ALL verdicts, accepts included, so the UI can
-        // answer "why was this kept?" as well as "why was this dropped?".
-        const reason =
-            isNcp      ? 'NON_CRAWLABLE_PLATFORM'
-          : wasBlocked ? 'BLOCKLISTED_AGGREGATOR'
-          :              decision?.primaryReason ?? null;
-
-        return {
-          batchId,
-          domain,
-          url:              c.websiteUrl ?? c.sourceUrl,
-          title:            c.name ?? c.title ?? null,
-          snippet:          c.snippet ?? null,
-          status,
-          pageType:         c.pageType,
-          extractedFrom:    c.extractedFromUrl ?? null,
-          discoverySource:  c.sourceType,
-          confidence:       c.confidence,
-          orgName:          c.name ?? null,
-          extractedEmail:   c.email ?? null,
-          extractedPhone:   c.phone ?? null,
-          extractedAddress: c.address ?? null,
-          rejectedReason:   reason,
-          decisionSignals:  (decision?.signals ?? []) as unknown as object[],
-          decidedAt:        new Date(),
-        };
+    await pauseCrawlsForDiscovery();
+    try {
+      const orchestrator = new DiscoveryOrchestrator();
+      const { accepted, review, rejected, allCandidates } = await orchestrator.discover({
+        persona,
+        location,
+        keywords,
+        maxResults: limit,
       });
 
-      await prisma.discoveryCandidate.createMany({ data: rows, skipDuplicates: true });
-    }
+      // ── Persist every candidate with its decision, for UI transparency ────────
+      if (allCandidates.length > 0) {
+        // Build a synthetic domain for extracted orgs that have no known website.
+        // These are stored in DiscoveryCandidate for UI/export but never enqueued for crawling.
+        const rows = allCandidates.map((c) => {
+          const domain =
+            c.domain ??
+            `extracted-${Buffer.from((c.name ?? c.sourceUrl).slice(0, 40)).toString('hex').slice(0, 16)}.local`;
 
-    const acceptedEntries: CrawlEntry[] = accepted
-      .filter(c => c.domain)
-      .map(c => ({ domain: c.domain!, name: c.name ?? c.title ?? null }));
+          const isNcp     = !!c.domain && isNonCrawlablePlatform(c.domain);
+          const wasBlocked = c.pageType === 'IRRELEVANT' && !c.extractedFromUrl;
+          const decision  = c.decision;
 
-    console.log(
-      `[worker/discover] accepted=${accepted.length} review=${review.length} ` +
-      `rejected=${rejected.length} total=${allCandidates.length}`,
-    );
+          if (isNcp) {
+            console.log(`[platform] detected ${domain}`);
+            platformMetrics.nonCrawlableRejected++;
+          }
 
-    // Only accepted candidates are crawled. Review ones wait in the "For review"
-    // tab until the user includes them — that is the point of the tier.
-    companiesSeeded = await enqueueCrawlsFromEntries(
-      acceptedEntries, batchId, tenantId, limit, forceRecrawl ?? false, templateId, crawlQueue, emailLanguagePref,
-      { persona, location },
-      isNationwideRegion,
-    );
+          // A platform we cannot crawl and a blocklisted domain are terminal states
+          // that outrank the verdict — there is nothing for a human to review.
+          const status: 'KEPT' | 'REVIEW' | 'FILTERED' | 'BLOCKED' =
+              wasBlocked                     ? 'BLOCKED'
+            : isNcp                          ? 'FILTERED'
+            : decision?.verdict === 'ACCEPT' ? 'KEPT'
+            : decision?.verdict === 'REVIEW' ? 'REVIEW'
+            :                                  'FILTERED';
 
-    if (isNationwideRegion) {
-      const finish = await finishNationwideRegion(batchId, regionId!, {
-        status: 'done',
-        used: companiesSeeded,
-        claimed: claimedShare,
-      });
-      await finalizeNationwideIfComplete(batchId, tenantId, finish);
+          // The reason is stored for ALL verdicts, accepts included, so the UI can
+          // answer "why was this kept?" as well as "why was this dropped?".
+          const reason =
+              isNcp      ? 'NON_CRAWLABLE_PLATFORM'
+            : wasBlocked ? 'BLOCKLISTED_AGGREGATOR'
+            :              decision?.primaryReason ?? null;
+
+          return {
+            batchId,
+            domain,
+            url:              c.websiteUrl ?? c.sourceUrl,
+            title:            c.name ?? c.title ?? null,
+            snippet:          c.snippet ?? null,
+            status,
+            pageType:         c.pageType,
+            extractedFrom:    c.extractedFromUrl ?? null,
+            discoverySource:  c.sourceType,
+            confidence:       c.confidence,
+            orgName:          c.name ?? null,
+            extractedEmail:   c.email ?? null,
+            extractedPhone:   c.phone ?? null,
+            extractedAddress: c.address ?? null,
+            rejectedReason:   reason,
+            decisionSignals:  (decision?.signals ?? []) as unknown as object[],
+            decidedAt:        new Date(),
+          };
+        });
+
+        await prisma.discoveryCandidate.createMany({ data: rows, skipDuplicates: true });
+      }
+
+      const acceptedEntries: CrawlEntry[] = accepted
+        .filter(c => c.domain)
+        .map(c => ({ domain: c.domain!, name: c.name ?? c.title ?? null }));
+
+      console.log(
+        `[worker/discover] accepted=${accepted.length} review=${review.length} ` +
+        `rejected=${rejected.length} total=${allCandidates.length}`,
+      );
+
+      // Only accepted candidates are crawled. Review ones wait in the "For review"
+      // tab until the user includes them — that is the point of the tier.
+      companiesSeeded = await enqueueCrawlsFromEntries(
+        acceptedEntries, batchId, tenantId, limit, forceRecrawl ?? false, templateId, crawlQueue, emailLanguagePref,
+        { persona, location },
+        isNationwideRegion,
+      );
+
+      if (isNationwideRegion) {
+        const finish = await finishNationwideRegion(batchId, regionId!, {
+          status: 'done',
+          used: companiesSeeded,
+          claimed: claimedShare,
+        });
+        await finalizeNationwideIfComplete(batchId, tenantId, finish);
+      }
+    } finally {
+      resumeCrawlsAfterDiscovery();
     }
 
   } catch (err) {
     if (err instanceof SearchProviderError) {
-      const errorNote = `Search provider quota/billing error. Returned HTTP ${err.statusCode}.`;
+      const errorNote = err.provider === 'Playwright Google'
+        ? 'Google search was blocked or skipped for every discovery query.'
+        : `Search provider error (${err.provider}): ${err.message}`;
       console.error(
         `[worker/discover] provider error HTTP ${err.statusCode} for batch ${batchId} ` +
         `— query="${err.query}" — ${errorNote}`,
@@ -1021,7 +1035,7 @@ export async function startWorker(): Promise<void> {
   const poller = new QueuePoller(
     queue,
     [
-      { name: QUEUES.CRAWL_COMPANY,       batchSize: CONCURRENCY, handler: processSingleJob },
+      { name: QUEUES.CRAWL_COMPANY,       batchSize: CONCURRENCY, handler: processSingleJob, canFetch: () => !isCrawlPaused() },
       { name: QUEUES.DISCOVER_PERSONA,    batchSize: 1,           handler: processDiscoverJob },
       { name: QUEUES.PERSONALIZE_COMPANY, batchSize: 2,           handler: processPersonalizeJob },
     ],
@@ -1032,6 +1046,10 @@ export async function startWorker(): Promise<void> {
       onIdle: () => prisma.$disconnect(),
     },
   );
+  bindCrawlPause({
+    crawlInFlight: () => poller.getInFlight(QUEUES.CRAWL_COMPANY),
+    wakePoller: () => poller.notify(),
+  });
   await poller.start();
 
   // Identity banner. pg-boss hands each job to whichever consumer polls first, so a
@@ -1053,6 +1071,7 @@ export async function startWorker(): Promise<void> {
   const shutdown = async (signal: string) => {
     console.log(`[worker] received ${signal}, shutting down...`);
     await poller.stop();
+    await closePlaywrightGoogleSearch();
     await stopQueue();
     await prisma.$disconnect();
     process.exit(0);

@@ -27,6 +27,8 @@ export interface PollerQueue<T = any> {
   name: string;
   batchSize: number;
   handler: (job: PgBoss.JobWithMetadata<T>) => Promise<void>;
+  /** When this returns false the loop skips fetch and waits at the active interval. */
+  canFetch?: () => boolean;
 }
 
 export interface PollerTimings {
@@ -53,6 +55,7 @@ export class QueuePoller {
   private stopped = false;
   private idle = false;
   private inFlight = 0;
+  private readonly inFlightByQueue = new Map<string, number>();
   private lastActivityAt = Date.now();
   private lastMaintenanceAt = 0;
   private maintaining: Promise<void> | null = null;
@@ -94,8 +97,22 @@ export class QueuePoller {
     return this.idle;
   }
 
+  getInFlight(queueName: string): number {
+    return this.inFlightByQueue.get(queueName) ?? 0;
+  }
+
+  /** Wakes sleeping loops so a paused queue can resume without waiting out the poll gap. */
+  notify(): void {
+    this.wakeAll();
+  }
+
   private async runLoop(queue: PollerQueue): Promise<void> {
     while (!this.stopped) {
+      if (queue.canFetch && !queue.canFetch()) {
+        await this.sleep(this.idle ? this.timings.idleIntervalMs : this.timings.activeIntervalMs);
+        continue;
+      }
+
       let jobs: PgBoss.JobWithMetadata[] = [];
       try {
         jobs = await this.boss.fetch<object>(queue.name, { batchSize: queue.batchSize, includeMetadata: true });
@@ -106,10 +123,15 @@ export class QueuePoller {
       if (jobs.length > 0) {
         this.markActive();
         this.inFlight++;
+        this.inFlightByQueue.set(queue.name, (this.inFlightByQueue.get(queue.name) ?? 0) + jobs.length);
         try {
           for (const job of jobs) await this.runJob(queue, job);
         } finally {
           this.inFlight--;
+          this.inFlightByQueue.set(
+            queue.name,
+            Math.max(0, (this.inFlightByQueue.get(queue.name) ?? jobs.length) - jobs.length),
+          );
           this.lastActivityAt = Date.now();
         }
         await this.maintainIfDue();

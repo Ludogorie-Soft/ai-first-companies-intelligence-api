@@ -117,6 +117,30 @@ describe('QueuePoller', () => {
     expect(handled).toEqual(['a-1', 'b-2']);
   });
 
+  it('does not fetch a queue while canFetch is false', async () => {
+    const f = fakeBoss();
+    f.enqueue('crawl', 1);
+    f.enqueue('discover', 1);
+    let paused = true;
+    const handled: string[] = [];
+    poller = new QueuePoller(
+      f.boss,
+      [
+        { name: 'crawl', batchSize: 1, canFetch: () => !paused, handler: async (job) => { handled.push(job.id); } },
+        { name: 'discover', batchSize: 1, handler: async (job) => { handled.push(job.id); } },
+      ],
+      FAST,
+      silent,
+    );
+    await poller.start();
+    await wait(40);
+    expect(handled).toEqual(['discover-2']);
+    paused = false;
+    poller.notify();
+    await wait(40);
+    expect(handled).toEqual(['discover-2', 'crawl-1']);
+  });
+
   it('times out a hung job and fails it', async () => {
     const f = fakeBoss();
     f.enqueue('a');
