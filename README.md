@@ -33,7 +33,7 @@ https://ai-first-companies-intelligence-api.onrender.com/docs
 | Database | PostgreSQL (Neon) |
 | Queue | pg-boss |
 | Crawling | Crawlee (CheerioCrawler + Playwright fallback) |
-| AI | Groq |
+| AI | Local text-worker (Ollama), Groq fallback |
 | Search | Playwright Google (`google.bg`); Serper/Brave only if Chromium cannot launch |
 | Authentication | JWT |
 | Documentation | Swagger UI |
@@ -73,6 +73,8 @@ Optional (see `.env.example` for hybrid Vercel + Mac notes):
 ```env
 QUEUE_DATABASE_URL=
 GROQ_API_KEY=
+TEXT_WORKER_URL=http://127.0.0.1:3002
+TEXT_WORKER_API_KEY=
 # Search is Playwright Google on the worker; Brave/Serper keys are launch fallbacks only
 # BRAVE_SEARCH_API_KEY=
 # SERPER_API_KEY=
@@ -160,7 +162,7 @@ The HTTP API can run on **Vercel Hobby** while crawl, persona discovery, and per
 ```
 Browser / Frontend  →  Vercel (Express)  →  Neon (Prisma + pg-boss jobs)
                                               ↑
-                         Mac: npm run start:worker (Playwright, Groq, Google search)
+                         Mac: npm run start:worker (Playwright, local LLM / Groq, Google search)
 ```
 
 ## Vercel (API only)
@@ -204,7 +206,8 @@ Worker `.env` essentials:
 |----------|--------|
 | `DATABASE_URL` | Same Neon DB (direct or pooler for Prisma) |
 | `QUEUE_DATABASE_URL` | Neon **direct** (recommended; same as Vercel) |
-| `GROQ_API_KEY` | Crawl enrichment / personalization / campaign email |
+| `TEXT_WORKER_URL` / `TEXT_WORKER_API_KEY` | Local LLM via text-worker (`qwen3.6:35b-a3b`) |
+| `GROQ_API_KEY` | Fallback when text-worker is down; also used if text-worker is unset |
 | `BRAVE_SEARCH_API_KEY` / `SERPER_API_KEY` | Optional fallback if Playwright Chromium cannot launch |
 | `WORKER_CONCURRENCY` | e.g. `5` |
 | `ENABLE_EMBEDDED_WORKER` | **Do not set** |

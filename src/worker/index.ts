@@ -28,7 +28,8 @@ import {
   resumeCrawlsAfterDiscovery,
 } from './crawlPause';
 import { buildDiscoveryKey, FILTER_VERSION } from '../services/discovery/discoveryKey';
-import { groqModel } from '../services/discovery';
+import { discoveryModelLabel } from '../services/discovery';
+import { llmConfigured } from '../lib/llmClient';
 import { findCachedDiscovery, copyCandidatesToBatch } from '../services/discovery/discoveryCache';
 import { verifyAfterCrawl } from '../services/postCrawlVerification';
 import { checkFreshness } from '../lib/freshness';
@@ -197,7 +198,7 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
     } catch { /* non-critical */ }
 
     try {
-      console.log(`[worker:address-validation] ${domain} GROQ_API_KEY=${!!process.env.GROQ_API_KEY}`);
+      console.log(`[worker:address-validation] ${domain} llm=${llmConfigured()}`);
       const addrVal = await validateAddress(
         profile.name ?? domain,
         domain,
@@ -232,7 +233,7 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
     // verified results (confidence ≥ 70) they replace the regex-extracted set;
     // lower-confidence candidates are logged but not stored.
     try {
-      console.log(`[worker:email-validation] ${domain} GROQ_API_KEY=${!!process.env.GROQ_API_KEY}`);
+      console.log(`[worker:email-validation] ${domain} llm=${llmConfigured()}`);
       if (profile.emails.length > 0) {
         const emailResult = await validateEmails(
           profile.name ?? domain,
@@ -1093,7 +1094,7 @@ export async function startWorker(): Promise<void> {
   // and filter version makes a second, stale consumer obvious in the log instead of
   // something you have to infer afterwards from confidence values and leftover HTML.
   console.log(
-    `[worker] pid=${process.pid} filter=${FILTER_VERSION} model=${groqModel()} ` +
+    `[worker] pid=${process.pid} filter=${FILTER_VERSION} model=${discoveryModelLabel()} ` +
     `concurrency=${CONCURRENCY} node=${process.version}`,
   );
   console.log(
