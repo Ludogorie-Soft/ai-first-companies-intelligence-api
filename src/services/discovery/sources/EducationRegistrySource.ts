@@ -48,6 +48,7 @@ async function fetchHtml(url: string): Promise<string | null> {
  */
 export class EducationRegistrySource implements DiscoverySource {
   readonly name = 'EducationRegistrySource';
+  readonly stage = 'search' as const;
 
   private classifier = new PageClassifier();
   private extractor = new OrganizationExtractor();

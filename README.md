@@ -249,6 +249,7 @@ Do not rely on the local `next.config.ts` rewrite to `localhost:3001` for produc
 - Multi-tenant architecture
 - Company website crawling
 - Persona-based company discovery
+- Directory search (Golden Pages, ngobg.info, optional CompanyBook) before Google
 - CSV/XLSX upload
 - CSV/XLSX export
 - Background processing with pg-boss
@@ -315,6 +316,33 @@ npm run db:studio           # Prisma Studio
 
 npm test
 ```
+
+---
+
+# Directory search
+
+Persona search can query directories before Google. Leave these off until you choose to enable them:
+
+```env
+DIRECTORY_SEARCH_ENABLED=false
+COMPANYBOOK_ENABLED=false
+COMPANYBOOK_API_KEY=
+COMPANYBOOK_MAX_REQUESTS_PER_SEARCH=40
+COMPANYBOOK_MAX_CONTACT_ONLY=20
+DIRECTORY_MAX_REQUESTS_PER_SEARCH=60
+```
+
+When `DIRECTORY_SEARCH_ENABLED=true`, discovery runs CompanyBook (only if `COMPANYBOOK_ENABLED=true` and a key is set), then ngobg.info for NGO personas, then Golden Pages. Google runs only if those sources found fewer crawlable companies than `maxResults`. Companies without a working website can still be kept as contact-only leads.
+
+The `DirectoryCache` table is created by the handwritten Prisma migration. Do not run `db:migrate` or `db:push` until you confirm which database `DATABASE_URL` points to. After the owner applies the migration, run `npm run db:generate`.
+
+Manual check:
+
+```bash
+DIRECTORY_SEARCH_ENABLED=true npx ts-node scripts/test-discovery.ts "адвокати" "област Варна"
+```
+
+CompanyBook terms and GDPR for sole traders still need owner review before regular CompanyBook use.
 
 ---
 

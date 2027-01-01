@@ -17,6 +17,16 @@ import type { DiscoverySourceResult } from '../src/services/discovery/types';
 const SEP = '─'.repeat(70);
 
 /** Prints the decision record under a candidate: the reason, then every criterion. */
+function leadLabel(c: DiscoverySourceResult): string {
+  const contactOnly = !c.domain || c.domain.endsWith('.local');
+  const site = contactOnly ? 'contact-only' : c.domain;
+  const source = c.sourceType === 'directory'
+    ? (c.extractedFromUrl ?? c.sourceUrl)
+    : (c.domain ?? c.sourceUrl);
+  const name = c.name ? `${c.name} (${site})` : site;
+  return `${name}  source=${c.sourceType ?? 'search'}  from=${source}`;
+}
+
 function printDecision(c: DiscoverySourceResult, indent = '       ') {
   const d = c.decision;
   if (!d) {
@@ -53,13 +63,15 @@ async function main() {
   console.log(SEP + '\n');
 
   const orchestrator = new DiscoveryOrchestrator();
-  const { accepted, review, rejected, allCandidates } = await orchestrator.discover(input);
+  const { accepted, review, rejected, allCandidates, warnings } = await orchestrator.discover(input);
+  if (warnings && warnings.length > 0) {
+    console.log(`Warnings: ${warnings.join(', ')}\n`);
+  }
 
   // ── Accepted ────────────────────────────────────────────────────────────────
   section('ACCEPTED', accepted.length);
   for (const c of accepted) {
-    const label = c.name ? `${c.name} (${c.domain})` : c.domain;
-    console.log(`  ✓  ${label}`);
+    console.log(`  ✓  ${leadLabel(c)}`);
     printDecision(c);
     if (c.extractedFromUrl) console.log(`       extracted from: ${c.extractedFromUrl}`);
     if (c.email)            console.log(`       email:  ${c.email}`);
@@ -76,16 +88,14 @@ async function main() {
   // rules never firing at all.
   section('FOR REVIEW', review.length);
   for (const c of review) {
-    const label = c.name ? `${c.name} (${c.domain})` : (c.domain ?? c.sourceUrl);
-    console.log(`  ?  ${label}  type=${c.pageType}`);
+    console.log(`  ?  ${leadLabel(c)}  type=${c.pageType}`);
     printDecision(c);
   }
 
   // ── Rejected ────────────────────────────────────────────────────────────────
   section('REJECTED', rejected.length);
   for (const c of rejected) {
-    const label = c.name ? `${c.name} (${c.domain})` : (c.domain ?? c.sourceUrl);
-    console.log(`  ✗  ${label}  type=${c.pageType}`);
+    console.log(`  ✗  ${leadLabel(c)}  type=${c.pageType}`);
     printDecision(c);
   }
 

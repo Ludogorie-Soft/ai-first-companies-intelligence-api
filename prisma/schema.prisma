@@ -281,3 +281,14 @@ model SearchCache {
 
   @@index([lastSearchedAt])
 }
+
+/// Parsed directory responses only — never raw HTML or unused personal fields.
+model DirectoryCache {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  payload   Json
+  fetchedAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}

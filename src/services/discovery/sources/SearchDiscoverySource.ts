@@ -39,6 +39,7 @@ const CONFIDENCE_BY_STATUS = {
  */
 export class SearchDiscoverySource implements DiscoverySource {
   readonly name = 'SearchDiscoverySource';
+  readonly stage = 'search' as const;
 
   canHandle(_input: PersonaSearchInput): boolean {
     return true;

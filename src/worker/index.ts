@@ -11,6 +11,7 @@ import {
 } from '../lib/nationwideRegionState';
 import { crawlCompanyDetailed, detectBotProtection, BOT_CRAWL_NOTE } from './crawl';
 import { crawlNoteFor } from './crawlErrors';
+import { extractedLocalDomain } from './extractedDomain';
 import { extractProfile, isGenericAuthName, detectWebsiteLanguage } from '../services/extraction';
 import { enrichSocialLinks } from '../services/socialEnrichment';
 import { enrichAddress } from '../services/addressEnrichment';
@@ -711,6 +712,8 @@ async function processDiscoverJob(
   let limit = maxResults ?? 50;
   let claimedShare = limit;
   const isNationwideRegion = Boolean(nationwide && regionId);
+  const directoriesEnabled = process.env.DIRECTORY_SEARCH_ENABLED === 'true';
+  let skipSearch = false;
 
   if (isNationwideRegion) {
     const claim = await claimNationwideRegion(batchId, regionId!);
@@ -720,6 +723,7 @@ async function processDiscoverJob(
     }
     claimedShare = claim.share;
     limit = claimedShare;
+    skipSearch = directoriesEnabled && claim.searchDisabled;
     console.log(`[worker/discover] region ${regionId} claimed share=${claimedShare}`);
   }
 
@@ -773,14 +777,17 @@ async function processDiscoverJob(
     }
 
     // ── Run the full hybrid discovery pipeline ────────────────────────────────
-    await pauseCrawlsForDiscovery();
+    // Crawls keep running during the directory stage and pause only for Google.
     try {
       const orchestrator = new DiscoveryOrchestrator();
-      const { accepted, review, rejected, allCandidates } = await orchestrator.discover({
+      const { accepted, review, rejected, allCandidates, warnings } = await orchestrator.discover({
         persona,
         location,
         keywords,
         maxResults: limit,
+      }, {
+        skipSearch,
+        onBeforeSearch: pauseCrawlsForDiscovery,
       });
 
       // ── Persist every candidate with its decision, for UI transparency ────────
@@ -790,7 +797,12 @@ async function processDiscoverJob(
         const rows = allCandidates.map((c) => {
           const domain =
             c.domain ??
-            `extracted-${Buffer.from((c.name ?? c.sourceUrl).slice(0, 40)).toString('hex').slice(0, 16)}.local`;
+            extractedLocalDomain({
+              name:      c.name,
+              phone:     c.phone,
+              email:     c.email,
+              sourceUrl: c.sourceUrl,
+            });
 
           const isNcp     = !!c.domain && isNonCrawlablePlatform(c.domain);
           const wasBlocked = c.pageType === 'IRRELEVANT' && !c.extractedFromUrl;
@@ -858,11 +870,30 @@ async function processDiscoverJob(
         isNationwideRegion,
       );
 
+      if (warnings && warnings.length > 0) {
+        const warningNote = warnings.includes('google_failed')
+          ? 'Google търсенето не успя; показани са резултатите от указателите.'
+          : 'Достигнат е дневният лимит на CompanyBook; показани са намерените до момента резултати.';
+        const batchRecord = await prisma.crawlBatch.findUnique({
+          where: { id: batchId },
+          select: { searchQuery: true },
+        });
+        const sq = (batchRecord?.searchQuery ?? {}) as Record<string, unknown>;
+        await prisma.crawlBatch.update({
+          where: { id: batchId },
+          data: {
+            discoveryKey: null,
+            searchQuery: { ...sq, _warningNote: warningNote },
+          },
+        });
+      }
+
       if (isNationwideRegion) {
         const finish = await finishNationwideRegion(batchId, regionId!, {
           status: 'done',
           used: companiesSeeded,
           claimed: claimedShare,
+          searchDisabled: Boolean(warnings?.includes('google_failed')),
         });
         await finalizeNationwideIfComplete(batchId, tenantId, finish);
       }
@@ -886,7 +917,11 @@ async function processDiscoverJob(
           used: 0,
           claimed: claimedShare,
           error: errorNote,
-          providerAbort: true,
+          // With directories on, a Google failure must not abort the other
+          // regions — they can still collect directory leads.
+          ...(directoriesEnabled
+            ? { searchDisabled: true }
+            : { providerAbort: true }),
         });
         await finalizeNationwideIfComplete(batchId, tenantId, finish);
         return;
@@ -1088,3 +1123,5 @@ if (require.main === module) {
     process.exit(1);
   });
 }
+
+export { extractedLocalDomain } from './extractedDomain';

@@ -1,4 +1,4 @@
-import { DiscoveryOrchestrator } from '../index';
+import { DiscoveryOrchestrator, SearchProviderError } from '../index';
 import type { DiscoverySource, DiscoverySourceResult, PersonaSearchInput } from '../types';
 
 const input: PersonaSearchInput = { persona: 'детски градини', location: 'гр. Мездра' };
@@ -318,5 +318,124 @@ describe('DiscoveryOrchestrator — source errors', () => {
     const { accepted } = await orchestrator.discover(input);
 
     expect(accepted.some(c => c.domain === 'dg-slance.bg')).toBe(true);
+  });
+});
+
+function makeDirectorySource(
+  name: string,
+  results: DiscoverySourceResult[],
+): DiscoverySource {
+  return {
+    name,
+    stage: 'directory',
+    canHandle: () => true,
+    discover: jest.fn().mockResolvedValue(results),
+  };
+}
+
+describe('DiscoveryOrchestrator — directory stage before Google', () => {
+  const lawyer = (domain: string, name: string): DiscoverySourceResult => makeResult({
+    domain,
+    name,
+    websiteUrl: `https://${domain}`,
+    sourceType: 'directory',
+    extractedFromUrl: 'https://www.goldenpages.bg/bg/advokati/varna',
+    email: `office@${domain}`,
+    confidence: 60,
+    pageType: 'TARGET_ORGANIZATION',
+  });
+
+  it('does not call Google when directories already found enough crawlable companies', async () => {
+    const directory = makeDirectorySource('FakeDirectory', [
+      lawyer('kantora-a.bg', 'Кантора А'),
+      lawyer('kantora-b.bg', 'Кантора Б'),
+    ]);
+    const search = makeSource('SearchSource', [
+      makeResult({ domain: 'google-hit.bg', name: 'Google Hit', confidence: 70 }),
+    ]);
+
+    const orchestrator = new DiscoveryOrchestrator([directory, search]);
+    const { accepted } = await orchestrator.discover({
+      persona: 'адвокати',
+      location: 'област Варна',
+      maxResults: 2,
+    });
+
+    expect(search.discover).not.toHaveBeenCalled();
+    expect(accepted.map((c) => c.domain).sort()).toEqual(['kantora-a.bg', 'kantora-b.bg']);
+  });
+
+  it('calls Google when directories found fewer crawlable companies than maxResults', async () => {
+    const directory = makeDirectorySource('FakeDirectory', [
+      lawyer('kantora-a.bg', 'Кантора А'),
+    ]);
+    const search = makeSource('SearchSource', [
+      makeResult({ domain: 'google-hit.bg', name: 'Google Hit', confidence: 70 }),
+    ]);
+
+    const orchestrator = new DiscoveryOrchestrator([directory, search]);
+    await orchestrator.discover({
+      persona: 'адвокати',
+      location: 'област Варна',
+      maxResults: 2,
+    });
+
+    expect(search.discover).toHaveBeenCalled();
+  });
+
+  it('keeps directory leads and records google_failed when Google throws', async () => {
+    const directory = makeDirectorySource('FakeDirectory', [
+      lawyer('kantora-a.bg', 'Кантора А'),
+    ]);
+    const search: DiscoverySource = {
+      name: 'SearchSource',
+      stage: 'search',
+      canHandle: () => true,
+      discover: jest.fn().mockRejectedValue(new SearchProviderError(403, 'адвокати Варна', 'Playwright Google')),
+    };
+
+    const orchestrator = new DiscoveryOrchestrator([directory, search]);
+    const result = await orchestrator.discover({
+      persona: 'адвокати',
+      location: 'област Варна',
+      maxResults: 5,
+    });
+
+    expect(result.warnings).toContain('google_failed');
+    expect(result.accepted.some((c) => c.domain === 'kantora-a.bg')).toBe(true);
+  });
+
+  it('still throws SearchProviderError when Google fails and directories found nothing', async () => {
+    const directory = makeDirectorySource('FakeDirectory', []);
+    const search: DiscoverySource = {
+      name: 'SearchSource',
+      stage: 'search',
+      canHandle: () => true,
+      discover: jest.fn().mockRejectedValue(new SearchProviderError(403, 'адвокати Варна', 'Playwright Google')),
+    };
+
+    const orchestrator = new DiscoveryOrchestrator([directory, search]);
+    await expect(orchestrator.discover({
+      persona: 'адвокати',
+      location: 'област Варна',
+      maxResults: 5,
+    })).rejects.toBeInstanceOf(SearchProviderError);
+  });
+
+  it('does not add extracted-lead confidence twice while counting crawlable results', async () => {
+    const directory = makeDirectorySource('FakeDirectory', [
+      lawyer('kantora-a.bg', 'Кантора А'),
+    ]);
+    const search = makeSource('SearchSource', []);
+
+    const orchestrator = new DiscoveryOrchestrator([directory, search]);
+    const { accepted } = await orchestrator.discover({
+      persona: 'адвокати',
+      location: 'област Варна',
+      maxResults: 5,
+    });
+
+    const lead = accepted.find((c) => c.domain === 'kantora-a.bg');
+    expect(lead?.confidence).toBe(70);
   });
 });

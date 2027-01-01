@@ -21,6 +21,7 @@ import {
 import { requireAuth, requireVerified } from '../../middleware/auth';
 import { ExportService } from '../../services/export';
 import { emailLanguageFromSearchQuery } from '../../lib/emailLanguage';
+import { isContactOnlyDomain } from '../../worker/extractedDomain';
 
 const router = Router();
 
@@ -742,6 +743,26 @@ router.patch('/:id/candidates/:domain', requireAuth, async (req: Request, res: R
       await refreshBatchProgress(batchId, tenantId);
       res.json({ ok: true });
     } else {
+      // include: contact-only leads have a synthetic .local domain and no website
+      // to crawl. Keep them without creating a Company or queueing a job — the
+      // old path used to enqueue https://extracted-….local.
+      if (isContactOnlyDomain(domain)) {
+        await prisma.discoveryCandidate.update({
+          where: { batchId_domain: { batchId, domain } },
+          data: {
+            status:          'KEPT',
+            rejectedReason:  'USER_INCLUDED',
+            decidedAt:       new Date(),
+            decisionSignals: appendUserSignal(
+              candidate.decisionSignals,
+              'USER_INCLUDED', 'ACCEPT', 'включен ръчно от потребителя',
+            ),
+          },
+        });
+        res.json({ ok: true, crawlTriggered: false, reason: 'no_website' });
+        return;
+      }
+
       // include: two cases
       if (candidate.status === 'EXCLUDED') {
         // Re-include a previously excluded KEPT company

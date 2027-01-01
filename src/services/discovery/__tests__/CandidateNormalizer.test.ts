@@ -100,4 +100,35 @@ describe('CandidateNormalizer', () => {
     expect(result).toHaveLength(1);
     expect(result[0].email).toBe('info@dg-slance.bg');
   });
+
+  test('merges "Фирма ЕООД" with "ФИРМА" after stripping the legal form', () => {
+    const candidates = [
+      makeCandidate({ name: 'Фирма ЕООД', confidence: 60 }),
+      makeCandidate({ name: 'ФИРМА', confidence: 50, email: 'office@firma.bg' }),
+    ];
+
+    const result = normalizer.normalize(candidates);
+    expect(result).toHaveLength(1);
+    expect(result[0].email).toBe('office@firma.bg');
+  });
+
+  test('does not merge two candidates by name alone when both have different domains', () => {
+    const candidates = [
+      makeCandidate({ name: 'Фирма ЕООД', domain: 'firma-varna.bg', confidence: 70 }),
+      makeCandidate({ name: 'ФИРМА', domain: 'firma-sofia.bg', confidence: 60 }),
+    ];
+
+    const result = normalizer.normalize(candidates);
+    expect(result).toHaveLength(2);
+  });
+
+  test('still merges same-name candidates with different domains when they share an email', () => {
+    const candidates = [
+      makeCandidate({ name: 'Фирма ЕООД', domain: 'firma-varna.bg', email: 'office@firma.bg', confidence: 70 }),
+      makeCandidate({ name: 'ФИРМА', domain: 'firma-sofia.bg', email: 'office@firma.bg', confidence: 60 }),
+    ];
+
+    const result = normalizer.normalize(candidates);
+    expect(result).toHaveLength(1);
+  });
 });

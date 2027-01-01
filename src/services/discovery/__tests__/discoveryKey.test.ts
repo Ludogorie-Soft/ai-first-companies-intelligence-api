@@ -7,6 +7,7 @@ describe('buildDiscoveryKey', () => {
   // verdicts for the full 30-day window after any change to the filtering rules.
 
   test('the key is namespaced by the filter version', () => {
+    expect(FILTER_VERSION).toBe('v3');
     expect(buildDiscoveryKey('детски градини', 'Враца')).toMatch(
       new RegExp(`^${FILTER_VERSION}\\|`),
     );
