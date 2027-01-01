@@ -22,6 +22,9 @@ export interface NationwideSearchQuery {
   _errorNote?: string;
   /** Set when a search-provider billing/quota error aborts remaining regions. */
   providerAbort?: boolean;
+  /** Directories found leads but Google failed — later regions skip Google. */
+  searchDisabled?: boolean;
+  _warningNote?: string;
 }
 
 export function isNationwideSearchQuery(sq: unknown): sq is NationwideSearchQuery {

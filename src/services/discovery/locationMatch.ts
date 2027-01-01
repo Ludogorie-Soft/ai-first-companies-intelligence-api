@@ -164,6 +164,12 @@ export function normalizeLocationName(raw: string): string {
     .trim();
 }
 
+/** Gazetteer key for a location: "София-град" → "софия", "Софийска област" → "софия област". */
+export function canonicalLocationKey(location: string): string {
+  const key = normalizeLocationName(location);
+  return OBLAST_ALIASES[key] ?? key;
+}
+
 const CYR_TO_LAT: Record<string, string> = {
   а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i',
   й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's',

@@ -240,6 +240,59 @@ function toLegacyRows(base: EnrichmentFields): ExportRow[] {
   }];
 }
 
+function contactOnlyRow(candidate: {
+  orgName: string | null;
+  title: string | null;
+  extractedEmail: string | null;
+  extractedPhone: string | null;
+  extractedAddress: string | null;
+}): ExportRow {
+  const name = candidate.orgName || candidate.title || '';
+  const emailsList = candidate.extractedEmail ? [candidate.extractedEmail] : [];
+  const phonesList = candidate.extractedPhone ? [candidate.extractedPhone] : [];
+  const base: EnrichmentFields = {
+    domain: '',
+    name,
+    description: '',
+    location: candidate.extractedAddress ?? '',
+    emails: emailsList.join(', '),
+    phones: phonesList.join(', '),
+    services: '',
+    team: '',
+    facebook: '',
+    linkedin: '',
+    socialLinks: '',
+    completionScore: 0,
+    crawlStatus: 'NOT_CRAWLED',
+    crawlNote: '',
+    loginProtected: 'No',
+    emailSubject: '',
+    outreachMessage: '',
+    campaignEmail: '',
+    industry: '',
+    emailsList,
+    phonesList,
+    teamMembers: [],
+  };
+  return {
+    ...base,
+    firstName: '',
+    lastName: '',
+    jobTitle: '',
+    personalEmail: '',
+    personalLinkedin: '',
+    facebookUrl: '',
+    company: name,
+    website: '',
+    officeEmail: firstEmail(emailsList),
+    telephone: phonesList.join(', '),
+    companyLinkedin: '',
+    size: '',
+    industry: '',
+    leadLocation: candidate.extractedAddress ?? '',
+  };
+}
+
 async function fetchRows(batchId: string, tenantId: string, personaFormat: boolean): Promise<ExportRow[]> {
   const companies = await prisma.company.findMany({
     where: {
@@ -253,6 +306,27 @@ async function fetchRows(batchId: string, tenantId: string, personaFormat: boole
     const base = buildEnrichment(c);
     rows.push(...(personaFormat ? toLeadRows(base) : toLegacyRows(base)));
   }
+
+  if (personaFormat) {
+    const contactOnly = await prisma.discoveryCandidate.findMany({
+      where: {
+        batchId,
+        status: 'KEPT',
+        domain: { endsWith: '.local' },
+      },
+      select: {
+        orgName: true,
+        title: true,
+        extractedEmail: true,
+        extractedPhone: true,
+        extractedAddress: true,
+      },
+    });
+    for (const candidate of contactOnly) {
+      rows.push(contactOnlyRow(candidate));
+    }
+  }
+
   return rows;
 }
 

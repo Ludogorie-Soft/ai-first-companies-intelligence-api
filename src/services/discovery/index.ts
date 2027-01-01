@@ -4,6 +4,9 @@ import { CandidateNormalizer } from './CandidateNormalizer';
 import { CandidateQualifier } from './CandidateQualifier';
 import { SearchDiscoverySource } from './sources/SearchDiscoverySource';
 import { EducationRegistrySource } from './sources/EducationRegistrySource';
+import { GoldenPagesSource } from './sources/GoldenPagesSource';
+import { CompanyBookSource } from './sources/CompanyBookSource';
+import { NgoPortalSource } from './sources/NgoPortalSource';
 import { signal } from './types';
 import type {
   DiscoverySource,
@@ -15,6 +18,7 @@ import type {
   Verdict,
 } from './types';
 import { SearchProviderError } from '../discovery';
+import { isNonCrawlablePlatform } from '../nonCrawlablePlatforms';
 
 export type {
   PersonaSearchInput,
@@ -45,6 +49,27 @@ const PAGE_FETCH_TIMEOUT_MS = 10_000;
 // Max number of suspected municipality/directory pages to fetch HTML for per run.
 // Avoids excessive latency when many search results look like list pages.
 const MAX_PAGES_TO_FETCH = 5;
+
+/** Directory hosts have their own 2-second client; fetching them here would skip that delay. */
+const DIRECTORY_LIST_HOSTS = ['goldenpages.bg', 'ngobg.info', 'companybook.bg'];
+
+export interface DiscoverOptions {
+  skipSearch?: boolean;
+  onBeforeSearch?: () => Promise<void>;
+}
+
+function isDirectoryListHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+    return DIRECTORY_LIST_HOSTS.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+  } catch {
+    return false;
+  }
+}
+
+function sourceStage(source: DiscoverySource): 'directory' | 'search' {
+  return source.stage ?? 'search';
+}
 
 async function fetchPageHtml(url: string): Promise<string | null> {
   const controller = new AbortController();
@@ -89,33 +114,104 @@ export class DiscoveryOrchestrator {
     this.normalizer = new CandidateNormalizer();
     this.qualifier  = new CandidateQualifier();
     this.sources = sources ?? [
+      ...(process.env.DIRECTORY_SEARCH_ENABLED === 'true'
+        ? [
+            ...(process.env.COMPANYBOOK_ENABLED === 'true' && process.env.COMPANYBOOK_API_KEY
+              ? [new CompanyBookSource()]
+              : []),
+            new NgoPortalSource(),
+            new GoldenPagesSource(),
+          ]
+        : []),
       new SearchDiscoverySource(),
       new EducationRegistrySource(),
     ];
   }
 
-  async discover(input: PersonaSearchInput): Promise<OrchestrationResult> {
+  /**
+   * Counts ACCEPT candidates that have a real crawlable domain.
+   * Calls decide() without writing the result back — trap 3: qualifying twice
+   * would add the extracted-lead bonus a second time.
+   */
+  private countCrawlable(candidates: DiscoverySourceResult[], input: PersonaSearchInput): number {
+    const normalized = this.normalizer.normalize(candidates);
+    let count = 0;
+    for (const candidate of normalized) {
+      const decision = this.qualifier.decide(candidate, input);
+      if (decision.verdict !== 'ACCEPT') continue;
+      if (!candidate.domain || candidate.domain.endsWith('.local')) continue;
+      if (isNonCrawlablePlatform(candidate.domain)) continue;
+      count++;
+    }
+    return count;
+  }
+
+  private countAccepted(candidates: DiscoverySourceResult[], input: PersonaSearchInput): number {
+    const normalized = this.normalizer.normalize(candidates);
+    return normalized.filter((candidate) => this.qualifier.decide(candidate, input).verdict === 'ACCEPT').length;
+  }
+
+  async discover(input: PersonaSearchInput, options: DiscoverOptions = {}): Promise<OrchestrationResult> {
     console.log(
       `[discovery] input category="${input.persona}" location="${input.location}"` +
       (input.keywords ? ` keywords="${input.keywords}"` : ''),
     );
 
+    const limit = input.maxResults ?? 50;
+    if (limit <= 0) {
+      return { accepted: [], review: [], rejected: [], allCandidates: [], warnings: [] };
+    }
+
     // ── Step 1: Collect raw candidates ──────────────────────────────────────
     const rawCandidates: DiscoverySourceResult[] = [];
+    const warnings: Array<'google_failed' | 'companybook_limit'> = [];
+    const sourceStats: string[] = [];
 
     const applicableSources = this.sources.filter(s => s.canHandle(input));
+    const directorySources = applicableSources.filter(s => sourceStage(s) === 'directory');
+    const searchSources = applicableSources.filter(s => sourceStage(s) === 'search');
     console.log(`[discovery] using sources: ${applicableSources.map(s => s.name).join(', ')}`);
 
-    // Run SearchDiscoverySource first (may throw SearchProviderError)
-    for (const source of applicableSources) {
+    for (const source of directorySources) {
       try {
         console.log(`[discovery] source=${source.name}`);
         const results = await source.discover(input);
         rawCandidates.push(...results);
+        warnings.push(...(source.consumeWarnings?.() ?? []));
+        const crawlable = results.filter((c) => c.domain && !c.domain.endsWith('.local')).length;
+        const contactOnly = results.length - crawlable;
+        sourceStats.push(
+          `${source.name}:leads=${results.length},crawlable=${crawlable},contactOnly=${contactOnly},requests=${source.requestsUsed ?? 0}`,
+        );
         console.log(`[discovery] source=${source.name} returned ${results.length} candidates`);
       } catch (err) {
-        if (err instanceof SearchProviderError) throw err; // propagate to worker
+        warnings.push(...(source.consumeWarnings?.() ?? []));
         console.error(`[discovery] source ${source.name} failed — skipping:`, err);
+      }
+      if (this.countCrawlable(rawCandidates, input) >= limit) break;
+    }
+
+    let googleRan = false;
+    if (this.countCrawlable(rawCandidates, input) < limit && !options.skipSearch) {
+      googleRan = true;
+      await options.onBeforeSearch?.();
+      for (const source of searchSources) {
+        try {
+          console.log(`[discovery] source=${source.name}`);
+          const results = await source.discover(input);
+          rawCandidates.push(...results);
+          console.log(`[discovery] source=${source.name} returned ${results.length} candidates`);
+        } catch (err) {
+          if (err instanceof SearchProviderError) {
+            if (this.countAccepted(rawCandidates, input) > 0) {
+              warnings.push('google_failed');
+              console.error(`[discovery] Google failed after directory leads — continuing with a warning`);
+              break;
+            }
+            throw err;
+          }
+          console.error(`[discovery] source ${source.name} failed — skipping:`, err);
+        }
       }
     }
 
@@ -172,6 +268,7 @@ export class DiscoveryOrchestrator {
     const suspectUrls = new Set<string>();
     const suspects = metaClassified
       .filter(c => LIST_PAGE_TYPES.includes(c.pageType))
+      .filter(c => !isDirectoryListHost(c.sourceUrl))
       .filter(c => {
         if (suspectUrls.has(c.sourceUrl)) return false;
         suspectUrls.add(c.sourceUrl);
@@ -270,6 +367,16 @@ export class DiscoveryOrchestrator {
       `${rejected.length} rejected (${extractedOrgs.length} extracted from list pages)`,
     );
 
-    return { accepted, review, rejected, allCandidates: normalized };
+    const directoryLeads = normalized.filter((c) => c.sourceType === 'directory');
+    const crawlableDirectory = directoryLeads.filter((c) => c.domain && !c.domain.endsWith('.local')).length;
+    const contactOnlyDirectory = directoryLeads.filter((c) => !c.domain || c.domain.endsWith('.local')).length;
+    console.log(
+      `[discovery] summary leads=${normalized.length} directory=${directoryLeads.length} ` +
+      `crawlable=${crawlableDirectory} contactOnly=${contactOnlyDirectory} ` +
+      `googleRan=${googleRan} warnings=${warnings.join(',') || 'none'} ` +
+      `sources=[${sourceStats.join('; ')}]`,
+    );
+
+    return { accepted, review, rejected, allCandidates: normalized, warnings };
   }
 }

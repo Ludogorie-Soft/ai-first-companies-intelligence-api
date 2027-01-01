@@ -20,6 +20,8 @@ export interface ClaimResult {
   share: number;
   /** Provider abort already recorded — remaining regions should not spend search calls. */
   providerAbort: boolean;
+  /** Google failed in an earlier region; remaining regions run directories only. */
+  searchDisabled: boolean;
 }
 
 /**
@@ -38,14 +40,19 @@ export async function claimNationwideRegion(
     });
 
     if (!batch || !isNationwideSearchQuery(batch.searchQuery)) {
-      return { skip: true, share: 0, providerAbort: false };
+      return { skip: true, share: 0, providerAbort: false, searchDisabled: false };
     }
 
     const sq = { ...(batch.searchQuery as NationwideSearchQuery) };
     const current = sq.regionStatus[regionId];
 
     if (current === 'done' || current === 'failed' || current === 'aborted') {
-      return { skip: true, share: 0, providerAbort: Boolean(sq.providerAbort) };
+      return {
+        skip: true,
+        share: 0,
+        providerAbort: Boolean(sq.providerAbort),
+        searchDisabled: Boolean(sq.searchDisabled),
+      };
     }
 
     if (sq.providerAbort) {
@@ -55,7 +62,7 @@ export async function claimNationwideRegion(
         where: { id: batchId },
         data: { searchQuery: sq },
       });
-      return { skip: true, share: 0, providerAbort: true };
+      return { skip: true, share: 0, providerAbort: true, searchDisabled: Boolean(sq.searchDisabled) };
     }
 
     const stillToRun = Object.values(sq.regionStatus).filter(
@@ -72,7 +79,7 @@ export async function claimNationwideRegion(
       data: { searchQuery: sq },
     });
 
-    return { skip: false, share, providerAbort: false };
+    return { skip: false, share, providerAbort: false, searchDisabled: Boolean(sq.searchDisabled) };
   });
 }
 
@@ -85,6 +92,8 @@ export interface FinishRegionInput {
   error?: string;
   /** Search-provider billing/quota — abort remaining pending regions. */
   providerAbort?: boolean;
+  /** Google failed; remaining regions should skip search instead of aborting. */
+  searchDisabled?: boolean;
 }
 
 export interface FinishRegionResult {
@@ -161,6 +170,10 @@ export async function finishNationwideRegion(
         input.error ??
         'Search provider quota/billing error — remaining regions aborted.';
       sq._errorNote = note;
+    }
+
+    if (input.searchDisabled) {
+      sq.searchDisabled = true;
     }
 
     sq.regionsFinished = countFinishedRegions(sq.regionStatus);

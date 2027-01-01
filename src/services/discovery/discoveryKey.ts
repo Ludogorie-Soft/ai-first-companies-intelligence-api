@@ -6,8 +6,9 @@
  *
  * v2: three-verdict decision record, chunked LLM filter, location matching,
  *     post-crawl verification.
+ * v3: directory sources before Google, contact-only leads, new reason codes.
  */
-export const FILTER_VERSION = 'v2';
+export const FILTER_VERSION = 'v3';
 
 /**
  * Builds a normalized cache key for persona discovery searches.

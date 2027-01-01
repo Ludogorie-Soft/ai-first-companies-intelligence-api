@@ -49,7 +49,11 @@ export type ReasonCode =
   // ── Accept ────────────────────────────────────────────────────────────────
   | 'MATCHES_PERSONA_AND_LOCATION'
   | 'EXTRACTED_FROM_LIST'
-  | 'USER_INCLUDED';
+  | 'USER_INCLUDED'
+  | 'NO_WEBSITE'
+  | 'ACTIVE_IN_REGISTRY'
+  | 'WEBSITE_UNREACHABLE'
+  | 'WEBSITE_PARKED';
 
 /** Which part of the pipeline produced a signal. Shown as a column in the UI. */
 export type DecisionStage =
@@ -59,7 +63,8 @@ export type DecisionStage =
   | 'classifier'
   | 'location'
   | 'qualifier'
-  | 'post_crawl';
+  | 'post_crawl'
+  | 'directory';
 
 /** One criterion that fired, with the evidence behind it. */
 export interface DecisionSignal {
@@ -144,8 +149,12 @@ export interface DiscoverySourceResult {
 /** A pluggable source that produces discovery candidates. */
 export interface DiscoverySource {
   readonly name: string;
+  /** Directory sources run before Google. Existing sources default to search. */
+  readonly stage?: 'directory' | 'search';
   canHandle(input: PersonaSearchInput): boolean;
   discover(input: PersonaSearchInput): Promise<DiscoverySourceResult[]>;
+  consumeWarnings?(): Array<'google_failed' | 'companybook_limit'>;
+  readonly requestsUsed?: number;
 }
 
 export interface OrchestrationResult {
@@ -157,4 +166,5 @@ export interface OrchestrationResult {
   rejected: DiscoverySourceResult[];
   /** All candidates including rejected — persisted to DB for UI transparency. */
   allCandidates: DiscoverySourceResult[];
+  warnings?: Array<'google_failed' | 'companybook_limit'>;
 }

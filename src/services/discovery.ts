@@ -104,6 +104,7 @@ const SKIP_SUFFIXES = [
   'industryinfo.bg', 'korektnafirma.com',
   'businessaccountbg.com',
   'vsichkifirmi.com', 'papagal.bg',
+  'goldenpages.bg', 'ngobg.info', 'companybook.bg',
   'varna.biz', 'sofia.biz', 'plovdiv.biz', 'burgas.biz',
   // Classified ads portals
   'bezplatno.net', 'olx.bg', 'bazar.bg', 'pazaruvaj.com',
@@ -615,7 +616,7 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function groqRelevanceFilter(
+export async function groqRelevanceFilter(
   sites: DiscoveredSite[],
   params: DiscoveryParams,
 ): Promise<DiscoveredSite[]> {
