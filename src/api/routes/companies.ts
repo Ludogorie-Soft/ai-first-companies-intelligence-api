@@ -1,8 +1,119 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import { requireAuth } from '../../middleware/auth';
+import { StorageService } from '../../services/storage';
+import { CompanyCatalogService, parseCatalogFilters } from '../../services/companyCatalog';
 
 const router = Router();
+
+function catalogQuery(req: Request): Record<string, unknown> {
+  return {
+    page: req.query.page,
+    keywords: req.query.keywords,
+    q: req.query.q,
+    hasEmail: req.query.hasEmail,
+    hasWebsite: req.query.hasWebsite,
+    dateFrom: req.query.dateFrom,
+    dateTo: req.query.dateTo,
+    sortBy: req.query.sortBy,
+    sortOrder: req.query.sortOrder,
+  };
+}
+
+/**
+ * @openapi
+ * /api/companies:
+ *   get:
+ *     summary: List all companies fetched for the authenticated tenant
+ *     tags: [Companies]
+ *     parameters:
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, default: 1 }
+ *       - in: query
+ *         name: keywords
+ *         schema: { type: string }
+ *       - in: query
+ *         name: q
+ *         schema: { type: string }
+ *       - in: query
+ *         name: hasEmail
+ *         schema: { type: boolean }
+ *       - in: query
+ *         name: hasWebsite
+ *         schema: { type: boolean }
+ *       - in: query
+ *         name: dateFrom
+ *         schema: { type: string, format: date }
+ *       - in: query
+ *         name: dateTo
+ *         schema: { type: string, format: date }
+ *       - in: query
+ *         name: sortBy
+ *         schema: { type: string, enum: [name, website, source, fetchedAt, keywords, hasEmail, hasSocial] }
+ *       - in: query
+ *         name: sortOrder
+ *         schema: { type: string, enum: [asc, desc], default: desc }
+ *     responses:
+ *       200:
+ *         description: Paginated companies with statistics
+ */
+router.get('/', requireAuth, async (req: Request, res: Response): Promise<void> => {
+  const parsed = parseCatalogFilters(catalogQuery(req));
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+
+  try {
+    const result = await CompanyCatalogService.list(req.user.tenantId, parsed);
+    res.json(result);
+  } catch (err) {
+    console.error('[companies/list]', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * @openapi
+ * /api/companies/export:
+ *   get:
+ *     summary: Export filtered companies as CSV or Excel
+ *     tags: [Companies]
+ *     parameters:
+ *       - in: query
+ *         name: format
+ *         schema: { type: string, enum: [csv, xlsx], default: csv }
+ *     responses:
+ *       200:
+ *         description: File download
+ */
+router.get('/export', requireAuth, async (req: Request, res: Response): Promise<void> => {
+  const format = String(req.query.format || 'csv');
+  if (format !== 'csv' && format !== 'xlsx') {
+    res.status(400).json({ error: 'format must be csv or xlsx' });
+    return;
+  }
+
+  const parsed = parseCatalogFilters({ ...catalogQuery(req), page: 1 });
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+
+  try {
+    const exported = await CompanyCatalogService.export(req.user.tenantId, parsed, format);
+    const mime = format === 'xlsx'
+      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      : 'text/csv';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+    res.send(StorageService.read(exported.path));
+  } catch (err) {
+    console.error('[companies/export]', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
 
 /**
  * @openapi
