@@ -16,6 +16,7 @@ function catalogQuery(req: Request): Record<string, unknown> {
     dateFrom: req.query.dateFrom,
     dateTo: req.query.dateTo,
     region: req.query.region,
+    status: req.query.status,
     sortBy: req.query.sortBy,
     sortOrder: req.query.sortOrder,
   };
@@ -52,6 +53,9 @@ function catalogQuery(req: Request): Record<string, unknown> {
  *       - in: query
  *         name: region
  *         schema: { type: string, default: all }
+ *       - in: query
+ *         name: status
+ *         schema: { type: string, default: approved }
  *       - in: query
  *         name: sortBy
  *         schema: { type: string, enum: [name, website, source, fetchedAt, keywords, hasEmail, hasSocial] }
@@ -115,6 +119,103 @@ router.get('/export', requireAuth, async (req: Request, res: Response): Promise<
     res.send(StorageService.read(exported.path));
   } catch (err) {
     console.error('[companies/export]', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+function catalogItemId(req: Request): string {
+  return String(req.params.id || '');
+}
+
+/**
+ * @openapi
+ * /api/companies/item/{id}:
+ *   get:
+ *     summary: Get full catalog details for one company
+ *     tags: [Companies]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Company details
+ *       404:
+ *         description: Company not found
+ */
+router.get('/item/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const details = await CompanyCatalogService.getDetails(req.user.tenantId, catalogItemId(req));
+    if (!details) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+    res.json(details);
+  } catch (err) {
+    console.error('[companies/item]', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * @openapi
+ * /api/companies/item/{id}/verify:
+ *   post:
+ *     summary: Mark a catalog company as verified
+ *     tags: [Companies]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Updated company details
+ *       404:
+ *         description: Company not found
+ */
+router.post('/item/:id/verify', requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const details = await CompanyCatalogService.verify(req.user.tenantId, catalogItemId(req));
+    if (!details) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+    res.json(details);
+  } catch (err) {
+    console.error('[companies/verify]', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * @openapi
+ * /api/companies/item/{id}:
+ *   delete:
+ *     summary: Remove a company from the catalog list
+ *     tags: [Companies]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: Company removed
+ *       404:
+ *         description: Company not found
+ */
+router.delete('/item/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const removed = await CompanyCatalogService.remove(req.user.tenantId, catalogItemId(req));
+    if (!removed) {
+      res.status(404).json({ error: 'Company not found' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[companies/remove]', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

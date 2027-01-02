@@ -102,6 +102,7 @@ model TenantCompany {
   companyId     String
   sourceBatchId String
   excluded      Boolean  @default(false)
+  verified      Boolean  @default(false)
   createdAt     DateTime @default(now())
 
   tenant      Tenant     @relation(fields: [tenantId], references: [id])
@@ -219,6 +220,7 @@ model DiscoveryCandidate {
   rejectedReason   String?   // ReasonCode, e.g. MATCHES_PERSONA_AND_LOCATION | LOCATION_CONFLICT
   decisionSignals  Json?     // DecisionSignal[] — every criterion that fired, with its evidence
   decidedAt        DateTime?
+  verified         Boolean   @default(false)
 
   batch CrawlBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
 

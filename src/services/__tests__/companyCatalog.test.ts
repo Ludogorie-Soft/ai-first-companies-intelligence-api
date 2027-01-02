@@ -1,4 +1,4 @@
-import { isYellowPagesUrl, parseCatalogFilters } from '../companyCatalog';
+import { isCatalogItemId, isYellowPagesUrl, parseCatalogFilters } from '../companyCatalog';
 
 describe('isYellowPagesUrl', () => {
   it('detects Golden Pages URLs', () => {
@@ -25,6 +25,7 @@ describe('parseCatalogFilters', () => {
       dateFrom: undefined,
       dateTo: undefined,
       region: undefined,
+      statuses: ['approved'],
       sortBy: 'fetchedAt',
       sortOrder: 'desc',
     });
@@ -79,5 +80,23 @@ describe('parseCatalogFilters', () => {
   it('treats whole Bulgaria as no region filter', () => {
     expect(parseCatalogFilters({ region: 'all' })).toMatchObject({ region: undefined });
     expect(parseCatalogFilters({ region: 'област Варна' })).toMatchObject({ region: 'варна' });
+  });
+
+  it('defaults status to approved and accepts a multiselect list', () => {
+    expect(parseCatalogFilters({})).toMatchObject({ statuses: ['approved'] });
+    expect(parseCatalogFilters({ status: 'approved,review,rejected' })).toMatchObject({
+      statuses: ['approved', 'review', 'rejected'],
+    });
+    expect(parseCatalogFilters({ status: 'pending' })).toEqual({
+      error: 'status must be approved, review, or rejected',
+    });
+  });
+});
+
+describe('isCatalogItemId', () => {
+  it('accepts catalog UUIDs and rejects domains', () => {
+    expect(isCatalogItemId('3fffe8ab-31be-4b2e-aa14-c92ec6bec0ce')).toBe(true);
+    expect(isCatalogItemId('igg.bg')).toBe(false);
+    expect(isCatalogItemId('item')).toBe(false);
   });
 });
