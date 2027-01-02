@@ -874,7 +874,7 @@
     },
     "/api/search-queue": {
       "get": {
-        "summary": "List persona searches waiting in the priority queue",
+        "summary": "List persona searches. Unfinished items are highest-priority first.",
         "tags": [
           "SearchQueue"
         ],

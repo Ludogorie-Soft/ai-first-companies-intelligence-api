@@ -15,6 +15,7 @@ function catalogQuery(req: Request): Record<string, unknown> {
     hasWebsite: req.query.hasWebsite,
     dateFrom: req.query.dateFrom,
     dateTo: req.query.dateTo,
+    region: req.query.region,
     sortBy: req.query.sortBy,
     sortOrder: req.query.sortOrder,
   };
@@ -48,6 +49,9 @@ function catalogQuery(req: Request): Record<string, unknown> {
  *       - in: query
  *         name: dateTo
  *         schema: { type: string, format: date }
+ *       - in: query
+ *         name: region
+ *         schema: { type: string, default: all }
  *       - in: query
  *         name: sortBy
  *         schema: { type: string, enum: [name, website, source, fetchedAt, keywords, hasEmail, hasSocial] }

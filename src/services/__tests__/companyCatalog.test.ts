@@ -24,6 +24,7 @@ describe('parseCatalogFilters', () => {
       hasWebsite: undefined,
       dateFrom: undefined,
       dateTo: undefined,
+      region: undefined,
       sortBy: 'fetchedAt',
       sortOrder: 'desc',
     });
@@ -70,5 +71,13 @@ describe('parseCatalogFilters', () => {
     expect(parseCatalogFilters({ sortOrder: 'up' })).toEqual({
       error: 'sortOrder must be asc or desc',
     });
+    expect(parseCatalogFilters({ region: 'atlantis' })).toEqual({
+      error: 'region must be all or a Bulgarian oblast',
+    });
+  });
+
+  it('treats whole Bulgaria as no region filter', () => {
+    expect(parseCatalogFilters({ region: 'all' })).toMatchObject({ region: undefined });
+    expect(parseCatalogFilters({ region: 'област Варна' })).toMatchObject({ region: 'варна' });
   });
 });

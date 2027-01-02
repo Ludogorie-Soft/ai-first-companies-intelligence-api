@@ -2,6 +2,14 @@ import ExcelJS from 'exceljs';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { StorageService } from './storage';
+import {
+  BULGARIAN_OBLASTS,
+  NATIONWIDE_LOCATION,
+  findOblastById,
+  findOblastByLocation,
+  type OblastOption,
+} from './discovery/oblasts';
+import { OBLAST_SEATS, transliterate } from './discovery/locationMatch';
 
 export const CATALOG_PAGE_SIZE = 50;
 
@@ -26,6 +34,7 @@ export interface CatalogFilters {
   hasWebsite?: boolean;
   dateFrom?: Date;
   dateTo?: Date;
+  region?: string;
   page: number;
   sortBy: CatalogSortBy;
   sortOrder: CatalogSortOrder;
@@ -143,6 +152,9 @@ export function parseCatalogFilters(query: Record<string, unknown>): CatalogFilt
   const sortOrder = parseSortOrder(query.sortOrder);
   if (sortOrder === 'invalid') return { error: 'sortOrder must be asc or desc' };
 
+  const region = parseRegion(query.region);
+  if (region === 'invalid') return { error: 'region must be all or a Bulgarian oblast' };
+
   return {
     page,
     keywords: keywords || undefined,
@@ -151,9 +163,100 @@ export function parseCatalogFilters(query: Record<string, unknown>): CatalogFilt
     hasWebsite: hasWebsite === true ? true : undefined,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
+    region: region || undefined,
     sortBy,
     sortOrder,
   };
+}
+
+function parseRegion(value: unknown): string | undefined | 'invalid' {
+  if (value === undefined || value === null || value === '') return undefined;
+  const raw = String(value).trim();
+  if (!raw) return undefined;
+  const lowered = raw.toLowerCase();
+  if (lowered === NATIONWIDE_LOCATION || lowered === 'цяла българия' || lowered === 'whole bulgaria') {
+    return undefined;
+  }
+  const oblast = findOblastById(lowered)
+    ?? findOblastByLocation(raw)
+    ?? BULGARIAN_OBLASTS.find((item) =>
+      item.labelBg.toLowerCase() === lowered
+      || item.labelEn.toLowerCase() === lowered
+      || item.location.toLowerCase() === lowered
+    );
+  return oblast ? oblast.id : 'invalid';
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function regionMatchTerms(oblast: OblastOption): string[] {
+  const seats = OBLAST_SEATS[oblast.id] ?? [];
+  const terms = new Set<string>();
+  const add = (value: string) => {
+    const trimmed = value.trim().toLowerCase();
+    if (!trimmed) return;
+    terms.add(trimmed);
+    const latin = transliterate(trimmed);
+    if (latin) terms.add(latin);
+    for (const variant of [trimmed, latin]) {
+      if (!variant.includes(' ')) continue;
+      terms.add(variant.replace(/\s+/g, '-'));
+      terms.add(variant.replace(/\s+/g, '+'));
+      terms.add(variant.replace(/\s+/g, '_'));
+    }
+    if (latin.includes('ya') || latin.includes('yu')) {
+      const ia = latin.replace(/ya/g, 'ia').replace(/yu/g, 'iu');
+      terms.add(ia);
+      if (ia.includes(' ')) {
+        terms.add(ia.replace(/\s+/g, '-'));
+        terms.add(ia.replace(/\s+/g, '+'));
+      }
+    }
+  };
+
+  add(oblast.id);
+  add(oblast.labelBg);
+  add(oblast.labelEn);
+  add(oblast.location);
+  for (const seat of seats) add(seat);
+  if (oblast.id === 'софия') {
+    add('софия-град');
+    add('софия град');
+    add('sofia-grad');
+    add('sofia');
+  }
+  if (oblast.id === 'софия област') {
+    add('софийска');
+    add('софийска област');
+    add('софия-област');
+    add('sofia province');
+    add('sofia-oblast');
+  }
+  return [...terms].sort((a, b) => b.length - a.length);
+}
+
+function regionWhere(regionId: string): Prisma.Sql {
+  const oblast = findOblastById(regionId);
+  if (!oblast) return Prisma.sql`FALSE`;
+  const pattern = `(^|[^[:alnum:]а-яА-Я])(${regionMatchTerms(oblast).map(escapeRegex).join('|')})([^[:alnum:]а-яА-Я]|$)`;
+  const matches = Prisma.sql`(
+    COALESCE(e.location, '') ~* ${pattern}
+    OR COALESCE(e."searchLocations", '') ~* ${pattern}
+    OR COALESCE(e."sourceUrls", '') ~* ${pattern}
+  )`;
+  if (regionId !== 'софия') return matches;
+
+  const provincePattern = '(софийска|софия[[:space:]-]*област|sofia[[:space:]-]*(province|oblast))';
+  return Prisma.sql`(
+    ${matches}
+    AND NOT (
+      COALESCE(e.location, '') ~* ${provincePattern}
+      OR COALESCE(e."searchLocations", '') ~* ${provincePattern}
+      OR COALESCE(e."sourceUrls", '') ~* ${provincePattern}
+    )
+  )`;
 }
 
 function parseSortBy(value: unknown): CatalogSortBy | 'invalid' {
@@ -285,6 +388,25 @@ function catalogCte(tenantId: string): Prisma.Sql {
        AND dc.domain = c.domain
       GROUP BY tl."companyId"
     ),
+    company_search_locations AS (
+      SELECT
+        tl."companyId",
+        string_agg(DISTINCT NULLIF(btrim(b."searchQuery"->>'location'), ''), ' | ') AS "searchLocations"
+      FROM tenant_links tl
+      INNER JOIN "CrawlBatch" b ON b.id = tl."sourceBatchId"
+      GROUP BY tl."companyId"
+    ),
+    company_source_urls AS (
+      SELECT
+        tl."companyId",
+        string_agg(DISTINCT concat_ws(' ', dc.url, dc."extractedFrom"), ' | ') AS "sourceUrls"
+      FROM tenant_links tl
+      INNER JOIN "Company" c ON c.id = tl."companyId"
+      INNER JOIN "DiscoveryCandidate" dc
+        ON dc."batchId" = tl."sourceBatchId"
+       AND dc.domain = c.domain
+      GROUP BY tl."companyId"
+    ),
     enriched AS (
       SELECT
         c.id,
@@ -317,12 +439,16 @@ function catalogCte(tenantId: string): Prisma.Sql {
           END
         ) AS "hasSocial",
         CASE WHEN COALESCE(cc."yellowPages", false) THEN 'yellow_pages' ELSE 'other' END AS source,
-        ct.keywords
+        ct.keywords,
+        sl."searchLocations",
+        su."sourceUrls"
       FROM fetched f
       INNER JOIN "Company" c ON c.id = f.id
       LEFT JOIN "CompanyProfile" p ON p."companyId" = c.id
       LEFT JOIN company_terms ct ON ct."companyId" = c.id
       LEFT JOIN company_candidates cc ON cc."companyId" = c.id
+      LEFT JOIN company_search_locations sl ON sl."companyId" = c.id
+      LEFT JOIN company_source_urls su ON su."companyId" = c.id
     ),
     contact_candidates AS (
       SELECT
@@ -370,6 +496,14 @@ function catalogCte(tenantId: string): Prisma.Sql {
       WHERE kw IS NOT NULL
       GROUP BY cc.domain
     ),
+    contact_search_locations AS (
+      SELECT
+        cc.domain,
+        string_agg(DISTINCT NULLIF(btrim(b."searchQuery"->>'location'), ''), ' | ') AS "searchLocations"
+      FROM contact_candidates cc
+      INNER JOIN "CrawlBatch" b ON b.id = cc."batchId"
+      GROUP BY cc.domain
+    ),
     contact_only AS (
       SELECT
         cl.id,
@@ -392,9 +526,12 @@ function catalogCte(tenantId: string): Prisma.Sql {
           COALESCE(cl."extractedFrom", '') ILIKE '%goldenpages.bg%'
           OR COALESCE(cl.url, '') ILIKE '%goldenpages.bg%'
         ) THEN 'yellow_pages' ELSE 'other' END AS source,
-        ct.keywords
+        ct.keywords,
+        csl."searchLocations",
+        concat_ws(' ', cl.url, cl."extractedFrom") AS "sourceUrls"
       FROM contact_latest cl
       LEFT JOIN contact_terms ct ON ct.domain = cl.domain
+      LEFT JOIN contact_search_locations csl ON csl.domain = cl.domain
     ),
     catalog AS (
       SELECT * FROM enriched
@@ -425,6 +562,7 @@ function catalogWhere(filters: CatalogFilters): Prisma.Sql {
   if (filters.hasWebsite) parts.push(Prisma.sql`e."hasWebsite" = true`);
   if (filters.dateFrom) parts.push(Prisma.sql`e."fetchedAt" >= ${filters.dateFrom}`);
   if (filters.dateTo) parts.push(Prisma.sql`e."fetchedAt" <= ${filters.dateTo}`);
+  if (filters.region) parts.push(regionWhere(filters.region));
 
   if (parts.length === 0) return Prisma.sql`TRUE`;
   return Prisma.join(parts, ' AND ');
