@@ -37,6 +37,7 @@ import { generatePersonalizedContent } from '../services/personalization';
 import { generateCampaignEmail } from '../services/campaignEmailGeneration';
 import { parseEmailLanguage, resolveEmailLanguage } from '../lib/emailLanguage';
 import type { EmailLanguagePreference } from '../lib/emailLanguage';
+import { parseIncludeAiEmail } from '../lib/includeAiEmail';
 import PgBoss from 'pg-boss';
 import { QueuePoller, PollerTimings } from './queuePoller';
 
@@ -59,6 +60,7 @@ const POLLER_TIMINGS: PollerTimings = {
 async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>): Promise<void> {
   const { companyId, domain, baseUrl, batchId, tenantId, templateId, emailLanguage: rawEmailLanguage } = job.data;
   const emailLanguagePref = parseEmailLanguage(rawEmailLanguage);
+  const includeAiEmail = parseIncludeAiEmail(job.data.includeAiEmail);
   console.log(`[worker] processing ${domain} (${companyId})`);
 
   // Final safety guard — abort immediately if a non-crawlable platform somehow reached the worker.
@@ -301,90 +303,95 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
     }
 
     // 3g. Campaign email generation — tenant-specific B2B outreach email.
-    // Runs only when the profile has enough data and the tenant has sender info configured.
+    // Runs only when the crawl asked for AI Имейл, the profile has enough data,
+    // and the tenant has sender info configured.
     // Non-critical — failure never stops the crawl pipeline.
     // templateBodyResolved: undefined = not yet determined (error), string = template found, null = no template
     let campaignEmailText: string | undefined;
     let templateBodyResolved: string | null | undefined;
     try {
-      // Resolve template first — this determines whether to generate at all.
-      if (templateId) {
-        const tmpl = await prisma.emailTemplate.findFirst({
-          where: { id: templateId, tenantId },
-          select: { body: true },
-        });
-        templateBodyResolved = tmpl?.body ?? null;
+      if (!includeAiEmail) {
+        console.log(`[worker:campaign-email] ${domain} — skipped (AI email not requested)`);
       } else {
-        const defaultTmpl = await prisma.emailTemplate.findFirst({
-          where: { tenantId, isDefault: true },
-          select: { body: true },
-        });
-        templateBodyResolved = defaultTmpl?.body ?? null;
-      }
-
-      if (!templateBodyResolved) {
-        console.log(`[worker:campaign-email] ${domain} — skipped (no template configured)`);
-      } else {
-        const hasSufficientProfile = !!(profile.name && (profile.description || profile.services.length > 0));
-        if (hasSufficientProfile) {
-          const tenant = await prisma.tenant.findUnique({
-            where: { id: tenantId },
-            select: {
-              name: true,
-              website: true,
-              contactPersonName: true,
-              contactPersonTitle: true,
-              contactPersonEmail: true,
-              contactPersonPhone: true,
-              aboutUs: true,
-              productsServices: true,
-              portfolio: true,
-            },
+        if (templateId) {
+          // Resolve template first — this determines whether to generate at all.
+          const tmpl = await prisma.emailTemplate.findFirst({
+            where: { id: templateId, tenantId },
+            select: { body: true },
           });
-          const hasSenderInfo = !!tenant?.contactPersonName;
-          if (hasSenderInfo && tenant) {
-            // Fallback to first user email if tenant.contactPersonEmail is not set
-            let senderEmail: string = tenant.contactPersonEmail ?? '';
-            if (!senderEmail) {
-              const firstUser = await prisma.user.findFirst({
-                where: { tenantId },
-                select: { email: true },
-                orderBy: { createdAt: 'asc' },
-              });
-              senderEmail = firstUser?.email ?? '';
-            }
+          templateBodyResolved = tmpl?.body ?? null;
+        } else {
+          const defaultTmpl = await prisma.emailTemplate.findFirst({
+            where: { tenantId, isDefault: true },
+            select: { body: true },
+          });
+          templateBodyResolved = defaultTmpl?.body ?? null;
+        }
 
-            const result = await generateCampaignEmail(
-              {
-                targetName:        profile.name ?? domain,
-                targetDomain:      domain,
-                targetDescription: profile.description ?? '',
-                targetServices:    profile.services,
-                targetLocation:    profile.location ?? '',
-                targetTeam:        Array.isArray(profile.team) ? profile.team as Array<{ name: string; position?: string }> : [],
-                senderCompanyName: tenant.name,
-                senderWebsite:     tenant.website ?? '',
-                senderContactName: tenant.contactPersonName!,
-                senderContactTitle: tenant.contactPersonTitle ?? '',
-                senderContactEmail: senderEmail,
-                senderContactPhone: tenant.contactPersonPhone ?? '',
-                senderAboutUs:          tenant.aboutUs ?? undefined,
-                senderProductsServices: tenant.productsServices ?? undefined,
-                senderPortfolio:        tenant.portfolio ?? undefined,
-                emailLanguage:     resolvedEmailLanguage,
+        if (!templateBodyResolved) {
+          console.log(`[worker:campaign-email] ${domain} — skipped (no template configured)`);
+        } else {
+          const hasSufficientProfile = !!(profile.name && (profile.description || profile.services.length > 0));
+          if (hasSufficientProfile) {
+            const tenant = await prisma.tenant.findUnique({
+              where: { id: tenantId },
+              select: {
+                name: true,
+                website: true,
+                contactPersonName: true,
+                contactPersonTitle: true,
+                contactPersonEmail: true,
+                contactPersonPhone: true,
+                aboutUs: true,
+                productsServices: true,
+                portfolio: true,
               },
-              undefined,
-              templateBodyResolved,
-            );
-            if (result) {
-              campaignEmailText = result;
-              console.log(`[worker:campaign-email] ${domain} — generated (${result.length} chars)`);
+            });
+            const hasSenderInfo = !!tenant?.contactPersonName;
+            if (hasSenderInfo && tenant) {
+              // Fallback to first user email if tenant.contactPersonEmail is not set
+              let senderEmail: string = tenant.contactPersonEmail ?? '';
+              if (!senderEmail) {
+                const firstUser = await prisma.user.findFirst({
+                  where: { tenantId },
+                  select: { email: true },
+                  orderBy: { createdAt: 'asc' },
+                });
+                senderEmail = firstUser?.email ?? '';
+              }
+
+              const result = await generateCampaignEmail(
+                {
+                  targetName:        profile.name ?? domain,
+                  targetDomain:      domain,
+                  targetDescription: profile.description ?? '',
+                  targetServices:    profile.services,
+                  targetLocation:    profile.location ?? '',
+                  targetTeam:        Array.isArray(profile.team) ? profile.team as Array<{ name: string; position?: string }> : [],
+                  senderCompanyName: tenant.name,
+                  senderWebsite:     tenant.website ?? '',
+                  senderContactName: tenant.contactPersonName!,
+                  senderContactTitle: tenant.contactPersonTitle ?? '',
+                  senderContactEmail: senderEmail,
+                  senderContactPhone: tenant.contactPersonPhone ?? '',
+                  senderAboutUs:          tenant.aboutUs ?? undefined,
+                  senderProductsServices: tenant.productsServices ?? undefined,
+                  senderPortfolio:        tenant.portfolio ?? undefined,
+                  emailLanguage:     resolvedEmailLanguage,
+                },
+                undefined,
+                templateBodyResolved,
+              );
+              if (result) {
+                campaignEmailText = result;
+                console.log(`[worker:campaign-email] ${domain} — generated (${result.length} chars)`);
+              }
+            } else {
+              console.log(`[worker:campaign-email] ${domain} — skipped (tenant sender info not configured)`);
             }
           } else {
-            console.log(`[worker:campaign-email] ${domain} — skipped (tenant sender info not configured)`);
+            console.log(`[worker:campaign-email] ${domain} — skipped (insufficient profile data)`);
           }
-        } else {
-          console.log(`[worker:campaign-email] ${domain} — skipped (insufficient profile data)`);
         }
       }
     } catch (e) {
@@ -440,7 +447,7 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
         companyNameFromLogo: loginFallback?.companyNameFromLogo ?? undefined,
         sloganFromLogo:      loginFallback?.sloganFromLogo      ?? undefined,
         logoNameConfidence:  loginFallback?.logoNameConfidence  ?? 0,
-        campaignEmail:       campaignEmailText,
+        campaignEmail:       includeAiEmail ? campaignEmailText : undefined,
       },
       update: {
         name: upsertName,
@@ -461,12 +468,15 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
         companyNameFromLogo: loginFallback?.companyNameFromLogo ?? undefined,
         sloganFromLogo:      loginFallback?.sloganFromLogo      ?? undefined,
         logoNameConfidence:  loginFallback?.logoNameConfidence  ?? 0,
+        // Skip AI email → leave any existing campaign email untouched.
         // No template → explicitly null; template + generation failed → preserve existing; generated → store
-        ...(templateBodyResolved == null
-          ? { campaignEmail: null }
-          : campaignEmailText !== undefined
-            ? { campaignEmail: campaignEmailText }
-            : {}),
+        ...(includeAiEmail
+          ? (templateBodyResolved == null
+              ? { campaignEmail: null }
+              : campaignEmailText !== undefined
+                ? { campaignEmail: campaignEmailText }
+                : {})
+          : {}),
       },
     });
 
@@ -494,12 +504,17 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
       console.error(`[worker] post-crawl verification failed for ${domain}:`, verifyErr);
     }
 
-    // 6. Enqueue personalization — best-effort; failure must not cause a crawl retry or FAILED status
-    try {
-      const pQueue = await getQueue();
-      await enqueuePersonalizeJob({ companyId, tenantId, emailLanguage: resolvedEmailLanguage }, pQueue);
-    } catch (personErr) {
-      console.error(`[worker] personalize enqueue failed for ${domain}:`, personErr);
+    // 6. Enqueue personalization (AI Имейл) only when the crawl asked for it.
+    // Best-effort; failure must not cause a crawl retry or FAILED status.
+    if (includeAiEmail) {
+      try {
+        const pQueue = await getQueue();
+        await enqueuePersonalizeJob({ companyId, tenantId, emailLanguage: resolvedEmailLanguage }, pQueue);
+      } catch (personErr) {
+        console.error(`[worker] personalize enqueue failed for ${domain}:`, personErr);
+      }
+    } else {
+      console.log(`[worker] ${domain} — skipped AI Имейл (not requested)`);
     }
   } catch (err) {
     console.error(`[worker] failed ${domain}:`, err);
@@ -560,6 +575,7 @@ async function enqueueCrawlsFromEntries(
   templateId: string | undefined,
   crawlQueue: PgBoss,
   emailLanguage?: EmailLanguagePreference,
+  includeAiEmail?: boolean,
   /** Carried into each crawl job so the result can be verified against the search. */
   searchContext?: { persona: string; location: string },
   /**
@@ -639,6 +655,7 @@ async function enqueueCrawlsFromEntries(
         tenantId,
         templateId,
         emailLanguage,
+        includeAiEmail: parseIncludeAiEmail(includeAiEmail),
         persona:  searchContext?.persona,
         location: searchContext?.location,
       },
@@ -704,7 +721,7 @@ async function processDiscoverJob(
 ): Promise<void> {
   const {
     batchId, tenantId, persona, location, keywords, maxResults, forceRecrawl,
-    templateId, emailLanguage, regionId, nationwide,
+    templateId, emailLanguage, includeAiEmail, regionId, nationwide,
   } = job.data;
   console.log(`[worker/discover] starting discovery: "${persona}" in "${location}"` +
     (nationwide && regionId ? ` [nationwide region=${regionId}]` : ''));
@@ -759,6 +776,7 @@ async function processDiscoverJob(
         companiesSeeded = await enqueueCrawlsFromEntries(
           keptRows.map(r => ({ domain: r.domain, name: r.orgName ?? r.title })),
           batchId, tenantId, limit, forceRecrawl ?? false, templateId, crawlQueue, emailLanguagePref,
+          includeAiEmail,
           { persona, location },
           isNationwideRegion,
         );
@@ -867,6 +885,7 @@ async function processDiscoverJob(
       // tab until the user includes them — that is the point of the tier.
       companiesSeeded = await enqueueCrawlsFromEntries(
         acceptedEntries, batchId, tenantId, limit, forceRecrawl ?? false, templateId, crawlQueue, emailLanguagePref,
+        includeAiEmail,
         { persona, location },
         isNationwideRegion,
       );

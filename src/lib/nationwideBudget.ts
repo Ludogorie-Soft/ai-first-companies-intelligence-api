@@ -13,6 +13,7 @@ export interface NationwideSearchQuery {
   keywords?: string;
   maxResults?: number;
   emailLanguage?: string;
+  includeAiEmail?: boolean;
   nationwide: true;
   budgetRemaining: number;
   regionsTotal: number;

@@ -17,6 +17,11 @@ export interface CrawlCompanyPayload {
   /** Preferred language for Email Subject / Outreach Message / Campaign Email. */
   emailLanguage?: EmailLanguagePreference;
   /**
+   * When true, generate AI Имейл / campaign email after the crawl.
+   * Default skip: the crawl still stores the company summary (profile + services).
+   */
+  includeAiEmail?: boolean;
+  /**
    * The persona search this crawl came from. Set only for PERSONA_SEARCH batches;
    * a CSV upload has no search criteria to verify against, so leaving these
    * undefined is what makes post-crawl verification skip uploaded batches entirely.
@@ -35,6 +40,8 @@ export interface DiscoverPersonaPayload {
   forceRecrawl?: boolean;
   templateId?: string;
   emailLanguage?: EmailLanguagePreference;
+  /** When true, crawled companies also get AI Имейл / campaign email. Default skip. */
+  includeAiEmail?: boolean;
   /**
    * Set only for nationwide (Цяла България) fan-out jobs. Identifies which of the
    * 28 oblasts this job covers so the worker can claim budget and record status

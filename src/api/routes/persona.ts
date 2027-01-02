@@ -4,6 +4,7 @@ import { getQueue, enqueueDiscoverJob } from '../../lib/queue';
 import { requireAuth, requireVerified } from '../../middleware/auth';
 import { buildDiscoveryKey } from '../../services/discovery/discoveryKey';
 import { parseEmailLanguage } from '../../lib/emailLanguage';
+import { parseIncludeAiEmail } from '../../lib/includeAiEmail';
 import {
   BULGARIAN_OBLASTS,
   OBLAST_MAX_RESULTS,
@@ -53,6 +54,10 @@ const router = Router();
  *                 enum: [bg, en, website]
  *                 default: bg
  *                 description: Language for Email Subject, Outreach Message, and Campaign Email
+ *               includeAiEmail:
+ *                 type: boolean
+ *                 default: false
+ *                 description: Generate AI Имейл / campaign email after crawl. Default skip; profile and services are still stored.
  *     responses:
  *       201:
  *         description: Search started, batch created
@@ -69,7 +74,7 @@ const router = Router();
  *         description: Weekly quota exceeded
  */
 router.post('/', requireAuth, requireVerified, async (req: Request, res: Response): Promise<void> => {
-  const { persona, location, keywords, maxResults: rawMax, force_recrawl, templateId: rawTemplateId, emailLanguage: rawEmailLanguage } = req.body as {
+  const { persona, location, keywords, maxResults: rawMax, force_recrawl, templateId: rawTemplateId, emailLanguage: rawEmailLanguage, includeAiEmail: rawIncludeAiEmail } = req.body as {
     persona?: string;
     location?: string;
     keywords?: string;
@@ -77,8 +82,10 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
     force_recrawl?: boolean;
     templateId?: string;
     emailLanguage?: string;
+    includeAiEmail?: boolean | string;
   };
   const emailLanguage = parseEmailLanguage(rawEmailLanguage);
+  const includeAiEmail = parseIncludeAiEmail(rawIncludeAiEmail);
 
   if (!persona?.trim() || !location?.trim()) {
     res.status(400).json({ error: 'persona and location are required' });
@@ -172,6 +179,7 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
         keywords: keywordsTrimmed,
         maxResults,
         emailLanguage,
+        includeAiEmail,
         nationwide: true,
         budgetRemaining: maxResults,
         regionsTotal: BULGARIAN_OBLASTS.length,
@@ -207,6 +215,7 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
             forceRecrawl: Boolean(force_recrawl),
             templateId: resolvedTemplateId ?? undefined,
             emailLanguage,
+            includeAiEmail,
             regionId: oblast.id,
             nationwide: true,
           },
@@ -234,6 +243,7 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
           keywords: keywordsTrimmed,
           maxResults,
           emailLanguage,
+          includeAiEmail,
         },
         discoveryKey,
         status: 'PROCESSING',
@@ -253,6 +263,7 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
         forceRecrawl: Boolean(force_recrawl),
         templateId: resolvedTemplateId ?? undefined,
         emailLanguage,
+        includeAiEmail,
       },
       queue,
     );
