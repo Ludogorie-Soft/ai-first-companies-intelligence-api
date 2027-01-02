@@ -41,6 +41,7 @@ import { parseIncludeAiEmail } from '../lib/includeAiEmail';
 import { parseSearchSocialNetworks } from '../lib/searchSocialNetworks';
 import PgBoss from 'pg-boss';
 import { QueuePoller, PollerTimings } from './queuePoller';
+import { startSearchQueueScheduler, SearchQueueScheduler } from './searchQueueScheduler';
 
 const CONCURRENCY = parseInt(process.env.WORKER_CONCURRENCY || '5', 10);
 
@@ -1118,6 +1119,9 @@ export async function startWorker(): Promise<void> {
   });
   await poller.start();
 
+  const searchQueueIntervalMs = envSeconds('SEARCH_QUEUE_POLL_SECONDS', 10);
+  const searchQueueScheduler: SearchQueueScheduler = startSearchQueueScheduler(searchQueueIntervalMs);
+
   // Identity banner. pg-boss hands each job to whichever consumer polls first, so a
   // forgotten worker from an older build will happily process jobs alongside this
   // one and its rows come out looking like a filtering regression. Announcing pid
@@ -1132,10 +1136,12 @@ export async function startWorker(): Promise<void> {
     `(concurrency: ${CONCURRENCY}, active: ${POLLER_TIMINGS.activeIntervalMs / 1000}s, ` +
     `idle: ${POLLER_TIMINGS.idleIntervalMs / 1000}s after ${POLLER_TIMINGS.idleAfterMs / 1000}s without jobs)`,
   );
+  console.log(`[worker] search-queue scheduler polling every ${searchQueueIntervalMs / 1000}s`);
 
   // Graceful shutdown — handles both standalone and embedded modes
   const shutdown = async (signal: string) => {
     console.log(`[worker] received ${signal}, shutting down...`);
+    searchQueueScheduler.stop();
     await poller.stop();
     await closePlaywrightGoogleSearch();
     await stopQueue();

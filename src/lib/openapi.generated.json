@@ -589,6 +589,128 @@
         }
       }
     },
+    "/api/companies": {
+      "get": {
+        "summary": "List all companies fetched for the authenticated tenant",
+        "tags": [
+          "Companies"
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "keywords",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hasEmail",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hasWebsite",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dateFrom",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dateTo",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sortBy",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "name",
+                "website",
+                "source",
+                "fetchedAt",
+                "keywords",
+                "hasEmail",
+                "hasSocial"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "sortOrder",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated companies with statistics"
+          }
+        }
+      }
+    },
+    "/api/companies/export": {
+      "get": {
+        "summary": "Export filtered companies as CSV or Excel",
+        "tags": [
+          "Companies"
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csv",
+                "xlsx"
+              ],
+              "default": "csv"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File download"
+          }
+        }
+      }
+    },
     "/api/companies/{domain}": {
       "get": {
         "summary": "Get a company and its extracted profile by domain",
@@ -678,7 +800,7 @@
     },
     "/api/persona-searches": {
       "post": {
-        "summary": "Start a persona-based lead discovery search",
+        "summary": "Add a persona search to the priority queue (does not start crawling)",
         "tags": [
           "Persona"
         ],
@@ -717,18 +839,20 @@
                       "en",
                       "website"
                     ],
-                    "default": "bg",
-                    "description": "Language for Email Subject, Outreach Message, and Campaign Email"
+                    "default": "bg"
                   },
                   "includeAiEmail": {
                     "type": "boolean",
-                    "default": false,
-                    "description": "Generate AI Имейл / campaign email after crawl. Default skip; profile and services are still stored."
+                    "default": false
                   },
                   "searchSocialNetworks": {
                     "type": "boolean",
-                    "default": false,
-                    "description": "Google-search missing social-network links when they are not on the company website. Default skip; website social links are still stored."
+                    "default": false
+                  },
+                  "priority": {
+                    "type": "integer",
+                    "default": 0,
+                    "description": "Higher number is processed sooner by the scheduler."
                   }
                 }
               }
@@ -737,22 +861,7 @@
         },
         "responses": {
           "201": {
-            "description": "Search started, batch created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "batchId": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
+            "description": "Search added to the priority list"
           },
           "400": {
             "description": "Validation error"
@@ -761,6 +870,49 @@
             "description": "Weekly quota exceeded"
           }
         }
+      }
+    },
+    "/api/search-queue": {
+      "get": {
+        "summary": "List persona searches waiting in the priority queue",
+        "tags": [
+          "SearchQueue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Queue items for the current tenant"
+          }
+        }
+      }
+    },
+    "/api/search-queue/reorder": {
+      "post": {
+        "summary": "Reorder queued searches. First id gets the highest priority number.",
+        "tags": [
+          "SearchQueue"
+        ]
+      }
+    },
+    "/api/search-queue/{id}": {
+      "patch": {
+        "summary": "Update a queued search (fields and/or priority)",
+        "tags": [
+          "SearchQueue"
+        ]
+      },
+      "delete": {
+        "summary": "Delete a search queue item that is not currently running",
+        "tags": [
+          "SearchQueue"
+        ]
+      }
+    },
+    "/api/search-queue/{id}/move": {
+      "post": {
+        "summary": "Move a queued search up or down in priority",
+        "tags": [
+          "SearchQueue"
+        ]
       }
     },
     "/api/tenant/profile": {

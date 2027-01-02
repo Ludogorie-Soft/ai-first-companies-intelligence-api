@@ -26,10 +26,11 @@ model Tenant {
   /// Sender portfolio / case studies
   portfolio           String?
 
-  crawlBatches    CrawlBatch[]
-  tenantCompanies TenantCompany[]
-  users           User[]
-  emailTemplates  EmailTemplate[]
+  crawlBatches     CrawlBatch[]
+  tenantCompanies  TenantCompany[]
+  users            User[]
+  emailTemplates   EmailTemplate[]
+  searchQueueItems SearchQueueItem[]
 }
 
 model User {
@@ -255,6 +256,43 @@ enum CrawlStatus {
   COMPLETED
   FAILED
   BLOCKED
+}
+
+enum SearchQueueStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+/// Persona-search request waiting for the 24/7 scheduler.
+/// Higher `priority` runs first; equal priorities run oldest-first.
+model SearchQueueItem {
+  id                   String            @id @default(uuid())
+  tenantId             String
+  persona              String
+  location             String
+  keywords             String            @default("")
+  maxResults           Int
+  templateId           String?
+  emailLanguage        String            @default("bg")
+  includeAiEmail       Boolean           @default(false)
+  searchSocialNetworks Boolean           @default(false)
+  forceRecrawl         Boolean           @default(false)
+  /// Higher number = processed sooner.
+  priority             Int               @default(0)
+  status               SearchQueueStatus @default(QUEUED)
+  batchId              String?
+  errorMessage         String?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  startedAt            DateTime?
+  finishedAt           DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([status, priority, createdAt])
+  @@index([tenantId, status])
 }
 
 model EmailTemplate {

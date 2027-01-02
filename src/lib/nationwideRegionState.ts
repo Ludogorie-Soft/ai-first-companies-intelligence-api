@@ -145,6 +145,9 @@ export async function finishNationwideRegion(
     }
 
     sq.regionStatus[regionId] = input.status;
+    if (sq.currentRegionId === regionId) {
+      sq.currentRegionId = null;
+    }
     if (input.error) {
       sq.regionErrors = { ...(sq.regionErrors ?? {}), [regionId]: input.error };
     }

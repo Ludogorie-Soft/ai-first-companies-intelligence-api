@@ -27,6 +27,13 @@ export interface NationwideSearchQuery {
   /** Directories found leads but Google failed — later regions skip Google. */
   searchDisabled?: boolean;
   _warningNote?: string;
+  /**
+   * When true, the search-queue scheduler enqueues one oblast at a time so a
+   * higher-priority job can start between regions.
+   */
+  sequentialRegions?: boolean;
+  /** Region currently enqueued or running under sequential scheduling. */
+  currentRegionId?: string | null;
 }
 
 export function isNationwideSearchQuery(sq: unknown): sq is NationwideSearchQuery {

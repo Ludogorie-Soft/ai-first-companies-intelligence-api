@@ -11,6 +11,7 @@ import batchesRouter from './routes/batches';
 import companiesRouter from './routes/companies';
 import exportsRouter from './routes/exports';
 import personaRouter from './routes/persona';
+import searchQueueRouter from './routes/searchQueue';
 import tenantRouter from './routes/tenant';
 import templatesRouter from './routes/templates';
 
@@ -84,6 +85,7 @@ app.use('/api/batches', batchesRouter);
 app.use('/api/companies', companiesRouter);
 app.use('/api/exports', exportsRouter);
 app.use('/api/persona-searches', personaRouter);
+app.use('/api/search-queue', searchQueueRouter);
 app.use('/api/tenant', tenantRouter);
 app.use('/api/templates', templatesRouter);
 

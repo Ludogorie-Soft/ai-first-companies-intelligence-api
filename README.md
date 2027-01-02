@@ -117,7 +117,9 @@ npm run dev
 This starts:
 
 - Express API
-- Background Worker
+- Background Worker (crawl queues + 24/7 search-queue scheduler)
+
+Persona searches are no longer started immediately. Submitting the form adds an item to the priority list. The worker scheduler runs continuously, picks the queued item with the highest `priority` number, and starts that search. Equal priorities run oldest-first. Only one queued search runs at a time.
 
 The API is available at
 
@@ -281,7 +283,12 @@ Authorization: Bearer <token>
 | GET | `/api/batches/:id/download` | Export |
 | DELETE | `/api/batches/:id` | Delete batch |
 | GET | `/api/companies/:domain` | Company profile |
-| POST | `/api/persona-searches` | Persona search |
+| POST | `/api/persona-searches` | Add a persona search to the priority list (does not start crawling) |
+| GET | `/api/search-queue` | List search-queue items |
+| PATCH | `/api/search-queue/:id` | Update a queued search |
+| POST | `/api/search-queue/:id/move` | Move a queued search up or down |
+| POST | `/api/search-queue/reorder` | Reorder queued searches |
+| DELETE | `/api/search-queue/:id` | Delete a queue item that is not running |
 
 ---
 
