@@ -331,6 +331,16 @@
                     "type": "string",
                     "format": "binary",
                     "description": "CSV or Excel file with domain names"
+                  },
+                  "includeAiEmail": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Generate AI Имейл / campaign email after crawl. Default skip; profile and services are still stored."
+                  },
+                  "searchSocialNetworks": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Google-search missing social-network links when they are not on the company website. Default skip; website social links are still stored."
                   }
                 }
               }
@@ -709,6 +719,16 @@
                     ],
                     "default": "bg",
                     "description": "Language for Email Subject, Outreach Message, and Campaign Email"
+                  },
+                  "includeAiEmail": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Generate AI Имейл / campaign email after crawl. Default skip; profile and services are still stored."
+                  },
+                  "searchSocialNetworks": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Google-search missing social-network links when they are not on the company website. Default skip; website social links are still stored."
                   }
                 }
               }

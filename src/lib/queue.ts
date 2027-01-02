@@ -22,6 +22,11 @@ export interface CrawlCompanyPayload {
    */
   includeAiEmail?: boolean;
   /**
+   * When true, run a Google search for missing Facebook/LinkedIn links.
+   * Default skip: social URLs found on the company website are still stored.
+   */
+  searchSocialNetworks?: boolean;
+  /**
    * The persona search this crawl came from. Set only for PERSONA_SEARCH batches;
    * a CSV upload has no search criteria to verify against, so leaving these
    * undefined is what makes post-crawl verification skip uploaded batches entirely.
@@ -42,6 +47,11 @@ export interface DiscoverPersonaPayload {
   emailLanguage?: EmailLanguagePreference;
   /** When true, crawled companies also get AI Имейл / campaign email. Default skip. */
   includeAiEmail?: boolean;
+  /**
+   * When true, crawled companies also get a Google search for missing social links.
+   * Default skip.
+   */
+  searchSocialNetworks?: boolean;
   /**
    * Set only for nationwide (Цяла България) fan-out jobs. Identifies which of the
    * 28 oblasts this job covers so the worker can claim budget and record status

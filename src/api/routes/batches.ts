@@ -22,6 +22,7 @@ import { requireAuth, requireVerified } from '../../middleware/auth';
 import { ExportService } from '../../services/export';
 import { emailLanguageFromSearchQuery } from '../../lib/emailLanguage';
 import { includeAiEmailFromSearchQuery, parseIncludeAiEmail } from '../../lib/includeAiEmail';
+import { parseSearchSocialNetworks, searchSocialNetworksFromSearchQuery } from '../../lib/searchSocialNetworks';
 import { isContactOnlyDomain } from '../../worker/extractedDomain';
 
 const router = Router();
@@ -195,6 +196,10 @@ router.get('/', requireAuth, async (req: Request, res: Response): Promise<void> 
  *                 type: boolean
  *                 default: false
  *                 description: Generate AI Имейл / campaign email after crawl. Default skip; profile and services are still stored.
+ *               searchSocialNetworks:
+ *                 type: boolean
+ *                 default: false
+ *                 description: Google-search missing social-network links when they are not on the company website. Default skip; website social links are still stored.
  *     responses:
  *       201:
  *         description: Batch created and jobs enqueued
@@ -226,6 +231,7 @@ router.post(
     const tenantId = req.user.tenantId;
     const forceRecrawl = req.query.force_recrawl === 'true';
     const includeAiEmail = parseIncludeAiEmail(req.body?.includeAiEmail);
+    const searchSocialNetworks = parseSearchSocialNetworks(req.body?.searchSocialNetworks);
 
     if (!req.file) {
       res.status(400).json({ error: 'No file uploaded' });
@@ -337,7 +343,7 @@ router.post(
           fileName: originalname,
           status: 'PROCESSING',
           totalCompanies: domains.length,
-          searchQuery: { includeAiEmail },
+          searchQuery: { includeAiEmail, searchSocialNetworks },
           ...(resolvedTemplateId ? { templateId: resolvedTemplateId } : {}),
         },
       });
@@ -407,6 +413,7 @@ router.post(
             tenantId,
             templateId: resolvedTemplateId ?? undefined,
             includeAiEmail,
+            searchSocialNetworks,
           },
           queue,
         );
@@ -844,6 +851,7 @@ router.patch('/:id/candidates/:domain', requireAuth, async (req: Request, res: R
             templateId: batch.templateId ?? undefined,
             emailLanguage: emailLanguageFromSearchQuery(batch.searchQuery),
             includeAiEmail: includeAiEmailFromSearchQuery(batch.searchQuery),
+            searchSocialNetworks: searchSocialNetworksFromSearchQuery(batch.searchQuery),
             // Carried so a manually included candidate gets the same post-crawl
             // address verification as an automatically accepted one.
             ...searchContext(batch.searchQuery),
@@ -956,6 +964,7 @@ router.post('/:id/re-enrich', requireAuth, requireVerified, async (req: Request,
           templateId: batch.templateId ?? undefined,
           emailLanguage: emailLanguageFromSearchQuery(batch.searchQuery),
           includeAiEmail: includeAiEmailFromSearchQuery(batch.searchQuery),
+          searchSocialNetworks: searchSocialNetworksFromSearchQuery(batch.searchQuery),
         },
         queue,
       );

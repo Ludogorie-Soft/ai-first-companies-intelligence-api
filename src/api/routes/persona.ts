@@ -5,6 +5,7 @@ import { requireAuth, requireVerified } from '../../middleware/auth';
 import { buildDiscoveryKey } from '../../services/discovery/discoveryKey';
 import { parseEmailLanguage } from '../../lib/emailLanguage';
 import { parseIncludeAiEmail } from '../../lib/includeAiEmail';
+import { parseSearchSocialNetworks } from '../../lib/searchSocialNetworks';
 import {
   BULGARIAN_OBLASTS,
   OBLAST_MAX_RESULTS,
@@ -58,6 +59,10 @@ const router = Router();
  *                 type: boolean
  *                 default: false
  *                 description: Generate AI Имейл / campaign email after crawl. Default skip; profile and services are still stored.
+ *               searchSocialNetworks:
+ *                 type: boolean
+ *                 default: false
+ *                 description: Google-search missing social-network links when they are not on the company website. Default skip; website social links are still stored.
  *     responses:
  *       201:
  *         description: Search started, batch created
@@ -74,7 +79,7 @@ const router = Router();
  *         description: Weekly quota exceeded
  */
 router.post('/', requireAuth, requireVerified, async (req: Request, res: Response): Promise<void> => {
-  const { persona, location, keywords, maxResults: rawMax, force_recrawl, templateId: rawTemplateId, emailLanguage: rawEmailLanguage, includeAiEmail: rawIncludeAiEmail } = req.body as {
+  const { persona, location, keywords, maxResults: rawMax, force_recrawl, templateId: rawTemplateId, emailLanguage: rawEmailLanguage, includeAiEmail: rawIncludeAiEmail, searchSocialNetworks: rawSearchSocialNetworks } = req.body as {
     persona?: string;
     location?: string;
     keywords?: string;
@@ -83,9 +88,11 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
     templateId?: string;
     emailLanguage?: string;
     includeAiEmail?: boolean | string;
+    searchSocialNetworks?: boolean | string;
   };
   const emailLanguage = parseEmailLanguage(rawEmailLanguage);
   const includeAiEmail = parseIncludeAiEmail(rawIncludeAiEmail);
+  const searchSocialNetworks = parseSearchSocialNetworks(rawSearchSocialNetworks);
 
   if (!persona?.trim() || !location?.trim()) {
     res.status(400).json({ error: 'persona and location are required' });
@@ -180,6 +187,7 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
         maxResults,
         emailLanguage,
         includeAiEmail,
+        searchSocialNetworks,
         nationwide: true,
         budgetRemaining: maxResults,
         regionsTotal: BULGARIAN_OBLASTS.length,
@@ -216,6 +224,7 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
             templateId: resolvedTemplateId ?? undefined,
             emailLanguage,
             includeAiEmail,
+            searchSocialNetworks,
             regionId: oblast.id,
             nationwide: true,
           },
@@ -244,6 +253,7 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
           maxResults,
           emailLanguage,
           includeAiEmail,
+          searchSocialNetworks,
         },
         discoveryKey,
         status: 'PROCESSING',
@@ -264,6 +274,7 @@ router.post('/', requireAuth, requireVerified, async (req: Request, res: Respons
         templateId: resolvedTemplateId ?? undefined,
         emailLanguage,
         includeAiEmail,
+        searchSocialNetworks,
       },
       queue,
     );

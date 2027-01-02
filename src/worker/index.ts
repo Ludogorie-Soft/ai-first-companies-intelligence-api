@@ -38,6 +38,7 @@ import { generateCampaignEmail } from '../services/campaignEmailGeneration';
 import { parseEmailLanguage, resolveEmailLanguage } from '../lib/emailLanguage';
 import type { EmailLanguagePreference } from '../lib/emailLanguage';
 import { parseIncludeAiEmail } from '../lib/includeAiEmail';
+import { parseSearchSocialNetworks } from '../lib/searchSocialNetworks';
 import PgBoss from 'pg-boss';
 import { QueuePoller, PollerTimings } from './queuePoller';
 
@@ -61,6 +62,7 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
   const { companyId, domain, baseUrl, batchId, tenantId, templateId, emailLanguage: rawEmailLanguage } = job.data;
   const emailLanguagePref = parseEmailLanguage(rawEmailLanguage);
   const includeAiEmail = parseIncludeAiEmail(job.data.includeAiEmail);
+  const searchSocialNetworks = parseSearchSocialNetworks(job.data.searchSocialNetworks);
   console.log(`[worker] processing ${domain} (${companyId})`);
 
   // Final safety guard — abort immediately if a non-crawlable platform somehow reached the worker.
@@ -151,15 +153,20 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
 
     console.log(`[worker:profile] ${domain} — pages(${pages.length})=${JSON.stringify(pages.map(p => p.url))} emails(${profile.emails.length})=${JSON.stringify(profile.emails)}`);
 
-    // 3b. Enrich missing social links from search (best-effort, non-critical)
-    try {
-      const enrichedSocial = await enrichSocialLinks(profile, domain);
-      if (Object.keys(enrichedSocial).length > 0) {
-        const hadSocial = Object.keys(profile.socialLinks).length > 0;
-        profile.socialLinks = { ...profile.socialLinks, ...enrichedSocial };
-        if (!hadSocial) profile.completionScore += 5; // FIELD_WEIGHTS.socialLinks
-      }
-    } catch { /* non-critical */ }
+    // 3b. Enrich missing social links from Google search — only when requested.
+    // Social URLs already present on the company website stay as extracted.
+    if (searchSocialNetworks) {
+      try {
+        const enrichedSocial = await enrichSocialLinks(profile, domain);
+        if (Object.keys(enrichedSocial).length > 0) {
+          const hadSocial = Object.keys(profile.socialLinks).length > 0;
+          profile.socialLinks = { ...profile.socialLinks, ...enrichedSocial };
+          if (!hadSocial) profile.completionScore += 5; // FIELD_WEIGHTS.socialLinks
+        }
+      } catch { /* non-critical */ }
+    } else {
+      console.log(`[worker:social] ${domain} — skipped (Google social search not requested)`);
+    }
 
     // 3c. Login-page fallback enrichment — when normal extraction yielded very little
     // (score < 30 or no name) and the homepage is a login wall, use the visible logo
@@ -173,7 +180,7 @@ async function processSingleJob(job: PgBoss.JobWithMetadata<CrawlCompanyPayload>
 
     if (isLoginProtected && (profile.completionScore < 30 || nameIsMissingOrGeneric)) {
       try {
-        loginFallback = await runLoginFallbackEnrichment(pages, domain);
+        loginFallback = await runLoginFallbackEnrichment(pages, domain, { searchSocialNetworks });
         console.log(
           `[worker:login-fallback] ${domain} — name="${loginFallback.companyNameFromLogo ?? 'n/a'}" ` +
           `confidence=${loginFallback.logoNameConfidence}`,
@@ -576,6 +583,7 @@ async function enqueueCrawlsFromEntries(
   crawlQueue: PgBoss,
   emailLanguage?: EmailLanguagePreference,
   includeAiEmail?: boolean,
+  searchSocialNetworks?: boolean,
   /** Carried into each crawl job so the result can be verified against the search. */
   searchContext?: { persona: string; location: string },
   /**
@@ -656,6 +664,7 @@ async function enqueueCrawlsFromEntries(
         templateId,
         emailLanguage,
         includeAiEmail: parseIncludeAiEmail(includeAiEmail),
+        searchSocialNetworks: parseSearchSocialNetworks(searchSocialNetworks),
         persona:  searchContext?.persona,
         location: searchContext?.location,
       },
@@ -721,7 +730,7 @@ async function processDiscoverJob(
 ): Promise<void> {
   const {
     batchId, tenantId, persona, location, keywords, maxResults, forceRecrawl,
-    templateId, emailLanguage, includeAiEmail, regionId, nationwide,
+    templateId, emailLanguage, includeAiEmail, searchSocialNetworks, regionId, nationwide,
   } = job.data;
   console.log(`[worker/discover] starting discovery: "${persona}" in "${location}"` +
     (nationwide && regionId ? ` [nationwide region=${regionId}]` : ''));
@@ -777,6 +786,7 @@ async function processDiscoverJob(
           keptRows.map(r => ({ domain: r.domain, name: r.orgName ?? r.title })),
           batchId, tenantId, limit, forceRecrawl ?? false, templateId, crawlQueue, emailLanguagePref,
           includeAiEmail,
+          searchSocialNetworks,
           { persona, location },
           isNationwideRegion,
         );
@@ -886,6 +896,7 @@ async function processDiscoverJob(
       companiesSeeded = await enqueueCrawlsFromEntries(
         acceptedEntries, batchId, tenantId, limit, forceRecrawl ?? false, templateId, crawlQueue, emailLanguagePref,
         includeAiEmail,
+        searchSocialNetworks,
         { persona, location },
         isNationwideRegion,
       );

@@ -14,6 +14,7 @@ export interface NationwideSearchQuery {
   maxResults?: number;
   emailLanguage?: string;
   includeAiEmail?: boolean;
+  searchSocialNetworks?: boolean;
   nationwide: true;
   budgetRemaining: number;
   regionsTotal: number;

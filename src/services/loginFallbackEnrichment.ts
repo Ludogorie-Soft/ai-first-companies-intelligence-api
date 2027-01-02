@@ -91,6 +91,7 @@ async function searchForDescription(name: string, domain: string): Promise<strin
 export async function runLoginFallbackEnrichment(
   pages: CrawledPage[],
   domain: string,
+  options?: { searchSocialNetworks?: boolean },
 ): Promise<LoginFallbackResult> {
   const result: LoginFallbackResult = {
     loginProtected: true,
@@ -147,15 +148,17 @@ export async function runLoginFallbackEnrichment(
     }
   } catch { /* non-critical */ }
 
-  // Social profile discovery
-  try {
-    const social = await discoverSocialProfiles(result.companyNameFromLogo, domain);
-    result.enrichedSocialLinks = social;
-    if (Object.keys(social).length > 0) {
-      result.scoreBonus += 5; // FIELD_WEIGHTS.socialLinks
-      console.log(`[login-fallback] ${domain} — social profiles found:`, social);
-    }
-  } catch { /* non-critical */ }
+  // Social profile discovery via Google — only when the crawl opted in.
+  if (options?.searchSocialNetworks) {
+    try {
+      const social = await discoverSocialProfiles(result.companyNameFromLogo, domain);
+      result.enrichedSocialLinks = social;
+      if (Object.keys(social).length > 0) {
+        result.scoreBonus += 5; // FIELD_WEIGHTS.socialLinks
+        console.log(`[login-fallback] ${domain} — social profiles found:`, social);
+      }
+    } catch { /* non-critical */ }
+  }
 
   return result;
 }
