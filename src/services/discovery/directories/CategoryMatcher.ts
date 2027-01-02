@@ -1,4 +1,4 @@
-import { groqHeavyModel, reasoningParams } from '../../../lib/groqModels';
+import { completeLlm, llmConfigured } from '../../../lib/llmClient';
 import { DIRECTORY_TTL_MS } from './types';
 import type { CategoryEntry, CategoryMatch } from './types';
 import type { DirectoryCacheStore } from './directoryCache';
@@ -86,35 +86,18 @@ function clearLocalMatch(persona: string, ranked: CategoryEntry[]): CategoryMatc
 }
 
 async function defaultGroqComplete(prompt: string): Promise<unknown> {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) throw new Error('GROQ_API_KEY is not set');
-
-  const model = groqHeavyModel();
-  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0,
-      max_tokens: 800,
-      response_format: { type: 'json_object' },
-      ...reasoningParams(model),
-    }),
-    signal: AbortSignal.timeout(20_000),
+  const content = await completeLlm({
+    user: prompt,
+    tier: 'heavy',
+    temperature: 0,
+    maxTokens: 800,
+    json: true,
+    groqTimeoutMs: 20_000,
+    label: 'category-matcher',
   });
-
-  if (!response.ok) {
-    throw new Error(`Groq returned HTTP ${response.status}`);
-  }
-
-  const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
-  const content = body.choices?.[0]?.message?.content;
-  if (!content) throw new Error('Groq returned an empty completion');
-  return JSON.parse(content);
+  const objectMatch = content.match(/\{[\s\S]*\}/);
+  if (!objectMatch) throw new Error('LLM returned an empty completion');
+  return JSON.parse(objectMatch[0]);
 }
 
 function asStringArray(value: unknown): string[] {
@@ -129,7 +112,7 @@ export async function matchCategories(input: MatchCategoriesInput): Promise<Cate
   if (cached) return cached;
 
   const groq = input.groq === undefined
-    ? (process.env.GROQ_API_KEY ? { complete: defaultGroqComplete } : null)
+    ? (llmConfigured() ? { complete: defaultGroqComplete } : null)
     : input.groq;
 
   let terms = [input.persona, input.keywords].filter((v): v is string => !!v && v.trim().length > 0);

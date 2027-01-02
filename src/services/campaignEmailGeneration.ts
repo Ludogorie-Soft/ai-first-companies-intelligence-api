@@ -1,4 +1,4 @@
-import { groqHeavyModel, maxTokensFor, reasoningParams } from '../lib/groqModels';
+import { completeLlm, llmConfigured } from '../lib/llmClient';
 import {
   emailLanguageInstruction,
   type ResolvedEmailLanguage,
@@ -92,35 +92,13 @@ Return only the filled email text. No JSON, no explanation.`;
 }
 
 async function callGroqApi(systemPrompt: string, userContent: string): Promise<string> {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) throw new Error('GROQ_API_KEY not set');
-
-  const model = groqHeavyModel();
-
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokensFor(model, 1024),
-      ...reasoningParams(model),
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userContent },
-      ],
-    }),
+  return completeLlm({
+    system: systemPrompt,
+    user: userContent,
+    tier: 'heavy',
+    maxTokens: 1024,
+    label: 'campaign-email',
   });
-
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Groq API responded ${res.status}: ${body.slice(0, 200)}`);
-  }
-
-  const data = await res.json() as { choices: Array<{ message: { content: string } }> };
-  return data.choices[0]?.message?.content ?? '';
 }
 
 export async function generateCampaignEmail(
@@ -130,9 +108,8 @@ export async function generateCampaignEmail(
 ): Promise<string | null> {
   if (!templateBody) return null;
 
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    console.warn('[campaignEmail] GROQ_API_KEY not set — skipping');
+  if (!llmConfigured()) {
+    console.warn('[campaignEmail] no LLM provider configured — skipping');
     return null;
   }
 

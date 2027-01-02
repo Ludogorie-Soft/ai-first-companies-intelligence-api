@@ -1,4 +1,4 @@
-import { groqFastModel, maxTokensFor, reasoningParams } from '../lib/groqModels';
+import { completeLlm } from '../lib/llmClient';
 import type { CrawledPage } from '../worker/crawl';
 
 export interface ValidatedEmail {
@@ -41,47 +41,14 @@ function buildSystemPrompt(companyName: string, domain: string): string {
 }
 
 async function callGroqApi(systemPrompt: string, userContent: string): Promise<string> {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) throw new Error('GROQ_API_KEY not set');
-
-  const model = groqFastModel();
-  const body = JSON.stringify({
-    model,
-    max_tokens: maxTokensFor(model, 256),
-    ...reasoningParams(model),
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userContent },
-    ],
+  return completeLlm({
+    system: systemPrompt,
+    user: userContent,
+    tier: 'fast',
+    maxTokens: 256,
+    json: true,
+    label: 'email-validation',
   });
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'authorization': `Bearer ${apiKey}`,
-      },
-      body,
-    });
-
-    if (res.status === 429 && attempt < 2) {
-      const delay = (attempt + 1) * 8_000;
-      console.warn(`[email-validation] Groq 429 rate limit — retry ${attempt + 1}/2 after ${delay}ms`);
-      await new Promise((r) => setTimeout(r, delay));
-      continue;
-    }
-
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      throw new Error(`Groq API responded ${res.status}: ${errBody.slice(0, 200)}`);
-    }
-
-    const data = await res.json() as { choices: Array<{ message: { content: string } }> };
-    return data.choices[0]?.message?.content ?? '';
-  }
-
-  throw new Error('Groq API: max retries exceeded after 429');
 }
 
 function parseResponse(raw: string): EmailValidationResult {

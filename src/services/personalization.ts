@@ -1,4 +1,4 @@
-import { groqFastModel, maxTokensFor, reasoningParams } from '../lib/groqModels';
+import { completeLlm, llmConfigured } from '../lib/llmClient';
 import {
   emailLanguageInstruction,
   type ResolvedEmailLanguage,
@@ -57,13 +57,10 @@ export async function generatePersonalizedContent(
   emailLanguage: ResolvedEmailLanguage = 'bg',
   sender?: SenderCompanyInfo,
 ): Promise<PersonalizedOutput | null> {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    console.warn('[personalization] GROQ_API_KEY not set — skipping');
+  if (!llmConfigured()) {
+    console.warn('[personalization] no LLM provider configured — skipping');
     return null;
   }
-
-  const model = groqFastModel();
 
   const targetContext = buildTargetContext(profile);
   if (!targetContext.trim()) {
@@ -105,28 +102,14 @@ Rules:
 JSON:`;
 
   try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.3,
-        max_tokens: maxTokensFor(model, 700),
-        ...reasoningParams(model),
-      }),
-    });
-
-    if (!res.ok) {
-      console.warn(`[personalization] Groq API responded ${res.status} — skipping`);
-      return null;
-    }
-
-    const data = await res.json() as { choices: Array<{ message: { content: string } }> };
-    const raw = (data.choices[0]?.message?.content ?? '').trim();
+    const raw = (await completeLlm({
+      user: prompt,
+      tier: 'fast',
+      temperature: 0.3,
+      maxTokens: 700,
+      json: true,
+      label: 'personalization',
+    })).trim();
 
     // Strip markdown code fences if present, then extract JSON object
     const jsonMatch = raw.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').match(/\{[\s\S]*\}/);

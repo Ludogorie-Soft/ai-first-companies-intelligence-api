@@ -1,7 +1,14 @@
 import { locationSignal } from './discovery/locationMatch';
 import { signal } from './discovery/types';
 import type { DecisionSignal, ReasonCode } from './discovery/types';
-import { groqHeavyModel, reasoningParams } from '../lib/groqModels';
+import { groqHeavyModel } from '../lib/groqModels';
+import {
+  completeLlm,
+  llmChunkConcurrency,
+  llmConfigured,
+  llmModelLabel,
+  LlmConfigError,
+} from '../lib/llmClient';
 import { rawSearch, PlaywrightSearchSkippedError } from '../lib/search';
 import { SearchProviderError as ApiSearchProviderError } from '../lib/searchProviders/types';
 
@@ -368,7 +375,6 @@ const CHUNK_SIZE       = 15;
 // 3 × 4000 does not and 429s the first chunk out of every batch.
 const CHUNK_CONCURRENCY = 2;
 const GROQ_TIMEOUT_MS  = 30_000;
-const GROQ_RATE_LIMIT_RETRIES = 3;
 // gpt-oss models are reasoning models: their chain of thought is billed as
 // completion tokens and counts against max_tokens. At 900 a 15-item chunk of real
 // (long) titles and snippets runs out mid-JSON, and Groq rejects the truncated
@@ -388,24 +394,15 @@ const LLM_REASON_CODES: ReasonCode[] = [
 // the heavy tier specifically: it sends `response_format: json_object`, which only
 // gpt-oss-120b honours for this prompt. `GROQ_FILTER_MODEL` still wins so an
 // existing deployment that already sets it keeps its model.
-/** Exported so the worker can name the live model in its startup banner. */
+/** Groq model used when the local worker is unavailable. */
 export function groqModel(): string {
   return process.env.GROQ_FILTER_MODEL || groqHeavyModel();
 }
 
-/**
- * Thrown for statuses that mean the request will NEVER succeed as configured —
- * a wrong model name, a bad key, a revoked account. Retrying these just burns
- * one round-trip per chunk and buries the real cause under N identical warnings.
- */
-class GroqConfigError extends Error {
-  constructor(public readonly statusCode: number, message: string) {
-    super(message);
-    this.name = 'GroqConfigError';
-  }
+/** Exported so the worker can name the live model in its startup banner. */
+export function discoveryModelLabel(): string {
+  return llmModelLabel(groqModel());
 }
-
-const GROQ_CONFIG_ERROR_CODES = new Set([401, 403, 404]);
 
 interface GroqVerdict {
   /** Index within the chunk. */
@@ -475,59 +472,17 @@ Output ONLY valid JSON, no other text:
 {"v":[{"i":0,"d":"KEEP","w":"..."},{"i":1,"d":"REJECT","c":"DIRECTORY_OR_PORTAL","w":"..."},{"i":2,"d":"UNSURE","w":"..."}]}`;
 }
 
-const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
-
-/** Groq's rate-limit replies carry the wait in `retry-after` (seconds). */
-function retryAfterMs(res: Response, attempt: number): number {
-  const header = Number(res.headers.get('retry-after'));
-  if (Number.isFinite(header) && header > 0) return Math.min(header * 1000, 20_000);
-  return Math.min(1_000 * 2 ** attempt, 8_000); // exponential fallback
-}
-
-async function callGroq(apiKey: string, prompt: string, attempt = 0): Promise<string> {
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: groqModel(),
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0,
-      max_tokens: GROQ_MAX_TOKENS,
-      response_format: { type: 'json_object' },
-      // Roughly quarters the thinking tokens (130 → 30 on a 15-item chunk) with no
-      // loss on a task this mechanical; expands to nothing on a non-reasoning model.
-      ...reasoningParams(groqModel()),
-    }),
-    signal: AbortSignal.timeout(GROQ_TIMEOUT_MS),
+async function callLlm(prompt: string): Promise<string> {
+  return completeLlm({
+    user: prompt,
+    tier: 'heavy',
+    temperature: 0,
+    maxTokens: GROQ_MAX_TOKENS,
+    json: true,
+    groqModel: groqModel(),
+    groqTimeoutMs: GROQ_TIMEOUT_MS,
+    label: 'discovery',
   });
-
-  if (!res.ok) {
-    // Rate limiting is transient and expected on the free tier's shared per-minute
-    // token budget — wait it out rather than dumping the whole chunk into review.
-    if (res.status === 429 && attempt < GROQ_RATE_LIMIT_RETRIES) {
-      const waitMs = retryAfterMs(res, attempt);
-      console.warn(`[discovery] Groq rate limited — retrying in ${Math.round(waitMs / 100) / 10}s`);
-      await sleep(waitMs);
-      return callGroq(apiKey, prompt, attempt + 1);
-    }
-
-    const body = await res.text().catch(() => '(empty)');
-    if (GROQ_CONFIG_ERROR_CODES.has(res.status)) {
-      throw new GroqConfigError(
-        res.status,
-        `Groq HTTP ${res.status} for model "${groqModel()}": ${body.slice(0, 200)}`,
-      );
-    }
-    throw new Error(`Groq HTTP ${res.status}: ${body.slice(0, 200)}`);
-  }
-
-  const data = await res.json() as { choices?: Array<{ message?: { content?: string } }> };
-  const raw = data.choices?.[0]?.message?.content?.trim();
-  if (!raw) throw new Error('Groq returned an empty completion');
-  return raw;
 }
 
 function parseVerdicts(raw: string, chunkSize: number): Map<number, GroqVerdict> {
@@ -549,17 +504,16 @@ function parseVerdicts(raw: string, chunkSize: number): Map<number, GroqVerdict>
 
 /** Runs one chunk, with a single retry limited to the indices that came back missing. */
 async function judgeChunk(
-  apiKey: string,
   chunk: DiscoveredSite[],
   params: DiscoveryParams,
   chunkNo: number,
 ): Promise<Map<number, GroqVerdict>> {
   const verdicts = await (async () => {
     try {
-      return parseVerdicts(await callGroq(apiKey, buildPrompt(chunk, params)), chunk.length);
+      return parseVerdicts(await callLlm(buildPrompt(chunk, params)), chunk.length);
     } catch (err) {
-      if (err instanceof GroqConfigError) throw err; // never retry a misconfiguration
-      console.warn(`[discovery] Groq chunk ${chunkNo} attempt 1 failed: ${String(err)}`);
+      if (err instanceof LlmConfigError) throw err; // never retry a misconfiguration
+      console.warn(`[discovery] LLM chunk ${chunkNo} attempt 1 failed: ${String(err)}`);
       return new Map<number, GroqVerdict>();
     }
   })();
@@ -572,7 +526,7 @@ async function judgeChunk(
   const retryChunk = missing.map(i => chunk[i]);
   try {
     const retry = parseVerdicts(
-      await callGroq(apiKey, buildPrompt(retryChunk, params)),
+      await callLlm(buildPrompt(retryChunk, params)),
       retryChunk.length,
     );
     for (const [retryIdx, verdict] of retry) {
@@ -580,8 +534,8 @@ async function judgeChunk(
       if (originalIdx !== undefined) verdicts.set(originalIdx, { ...verdict, i: originalIdx });
     }
   } catch (err) {
-    if (err instanceof GroqConfigError) throw err;
-    console.warn(`[discovery] Groq chunk ${chunkNo} retry failed: ${String(err)}`);
+    if (err instanceof LlmConfigError) throw err;
+    console.warn(`[discovery] LLM chunk ${chunkNo} retry failed: ${String(err)}`);
   }
 
   return verdicts;
@@ -623,17 +577,16 @@ export async function groqRelevanceFilter(
   const candidates = sites.filter((s) => s.status === 'kept');
   if (candidates.length === 0) return sites;
 
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    // No key at all is a configuration state, not a runtime failure — but it must
-    // not silently pass everything through as if it had been judged.
-    console.warn('[discovery] GROQ_API_KEY not set — every candidate goes to review');
+  if (!llmConfigured()) {
+    // No provider at all is a configuration state, not a runtime failure — but it
+    // must not silently pass everything through as if it had been judged.
+    console.warn('[discovery] no LLM provider configured — every candidate goes to review');
     for (const site of candidates) {
       site.status = 'review';
       site.rejectionReason = 'FILTER_DEGRADED';
       site.signals.push(signal(
         'FILTER_DEGRADED', 'REVIEW', 'llm',
-        'LLM филтърът е изключен (липсва GROQ_API_KEY)',
+        'LLM филтърът е изключен (липсва TEXT_WORKER или GROQ_API_KEY)',
       ));
     }
     return sites;
@@ -644,15 +597,16 @@ export async function groqRelevanceFilter(
     chunks.push(candidates.slice(i, i + CHUNK_SIZE));
   }
 
+  const concurrency = llmChunkConcurrency(CHUNK_CONCURRENCY);
   console.log(
-    `[discovery] Groq filter: ${candidates.length} candidates in ${chunks.length} chunks ` +
-    `(model=${groqModel()}, concurrency=${CHUNK_CONCURRENCY})`,
+    `[discovery] LLM filter: ${candidates.length} candidates in ${chunks.length} chunks ` +
+    `(model=${discoveryModelLabel()}, concurrency=${concurrency})`,
   );
 
   let degradedChunks = 0;
-  let configError: GroqConfigError | null = null;
+  let configError: LlmConfigError | null = null;
 
-  await mapWithConcurrency(chunks, CHUNK_CONCURRENCY, async (chunk, chunkIndex) => {
+  await mapWithConcurrency(chunks, concurrency, async (chunk, chunkIndex) => {
     const chunkNo = chunkIndex + 1;
 
     // A misconfiguration fails identically for every chunk. Short-circuit the rest
@@ -665,9 +619,9 @@ export async function groqRelevanceFilter(
 
     let verdicts: Map<number, GroqVerdict>;
     try {
-      verdicts = await judgeChunk(apiKey, chunk, params, chunkNo);
+      verdicts = await judgeChunk(chunk, params, chunkNo);
     } catch (err) {
-      if (err instanceof GroqConfigError) {
+      if (err instanceof LlmConfigError) {
         configError = err;
         console.error(
           `[discovery] FILTER MISCONFIGURED — ${err.message}\n` +
@@ -745,7 +699,7 @@ export async function groqRelevanceFilter(
       );
     });
 
-    console.log(`[discovery] Groq chunk ${chunkNo}/${chunks.length} — ${verdicts.size}/${chunk.length} judged`);
+    console.log(`[discovery] LLM chunk ${chunkNo}/${chunks.length} — ${verdicts.size}/${chunk.length} judged`);
   });
 
   // ── Deterministic location cross-check ──────────────────────────────────────
@@ -770,7 +724,7 @@ export async function groqRelevanceFilter(
   }, {} as Record<string, number>);
 
   console.log(
-    `[discovery] Groq filter result: kept=${counts.kept ?? 0} review=${counts.review ?? 0} ` +
+    `[discovery] LLM filter result: kept=${counts.kept ?? 0} review=${counts.review ?? 0} ` +
     `filtered=${counts.filtered ?? 0} blocked=${counts.blocked ?? 0}` +
     (degradedChunks > 0 ? ` — ${degradedChunks} DEGRADED chunk(s)` : ''),
   );

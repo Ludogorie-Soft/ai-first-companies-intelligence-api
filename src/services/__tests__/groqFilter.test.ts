@@ -13,6 +13,7 @@ jest.mock('../../lib/search', () => ({
 }));
 
 import { discoverSites, cleanSearchText, SearchProviderError } from '../discovery';
+import { resetLocalLlmCooldown } from '../../lib/llmClient';
 import type { DiscoveredSite } from '../discovery';
 import { rawSearch, PlaywrightSearchSkippedError } from '../../lib/search';
 
@@ -95,6 +96,8 @@ describe('discoverSites — LLM filter behaviour', () => {
     mockRawSearch.mockReset();
     global.fetch = fetchMock as unknown as typeof fetch;
     process.env.GROQ_API_KEY = 'test-groq-key';
+    delete process.env.TEXT_WORKER_URL;
+    delete process.env.TEXT_WORKER_API_KEY;
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -355,6 +358,79 @@ describe('discoverSites — LLM filter behaviour', () => {
   });
 });
 
+describe('discoverSites — local LLM first', () => {
+  let fetchMock: FetchMock;
+  const originalFetch = global.fetch;
+  const originalEnv = { ...process.env };
+
+  beforeEach(() => {
+    fetchMock = jest.fn();
+    mockRawSearch.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    process.env.GROQ_API_KEY = 'test-groq-key';
+    process.env.TEXT_WORKER_URL = 'http://text-worker.test';
+    process.env.TEXT_WORKER_API_KEY = 'local-key';
+    process.env.TEXT_WORKER_MODEL = 'qwen3.6:35b-a3b';
+    resetLocalLlmCooldown();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    process.env = { ...originalEnv };
+    jest.restoreAllMocks();
+  });
+
+  test('judges candidates through text-worker and does not call Groq on success', async () => {
+    mockRawSearch.mockResolvedValue(searchHits(2));
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/generate')) {
+        const prompt = JSON.parse(String(init?.body)).prompt as string;
+        const chunkSize = (prompt.match(/^\d+: \[/gm) ?? []).length;
+        return { ok: true, json: async () => ({ text: JSON.stringify(keepAll(chunkSize)) }) };
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    });
+
+    const sites = await discoverSites({ persona: 'детски градини', location: 'Мездра' });
+    expect(sites.every(s => s.status === 'kept')).toBe(true);
+    expect(fetchMock.mock.calls.every(c => String(c[0]).includes('/generate'))).toBe(true);
+  });
+
+  test('falls back to Groq when text-worker is down', async () => {
+    mockRawSearch.mockResolvedValue(searchHits(2));
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/generate')) throw new Error('ECONNREFUSED');
+      if (String(url).includes(GROQ_HOST)) {
+        const prompt = JSON.parse(String(init?.body)).messages[0].content as string;
+        const chunkSize = (prompt.match(/^\d+: \[/gm) ?? []).length;
+        return groqResponse(keepAll(chunkSize));
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    });
+
+    const sites = await discoverSites({ persona: 'детски градини', location: 'Мездра' });
+    expect(sites.every(s => s.status === 'kept')).toBe(true);
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes(GROQ_HOST))).toBe(true);
+  });
+
+  test('local-only configuration still runs the filter', async () => {
+    delete process.env.GROQ_API_KEY;
+    mockRawSearch.mockResolvedValue(searchHits(1));
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('/generate')) {
+        return { ok: true, json: async () => ({ text: JSON.stringify(keepAll(1)) }) };
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    });
+
+    const sites = await discoverSites({ persona: 'детски градини', location: 'Мездра' });
+    expect(sites[0].status).toBe('kept');
+  });
+});
+
 describe('discoverSites — blocklist and deduplication', () => {
   let fetchMock: FetchMock;
   const originalFetch = global.fetch;
@@ -364,6 +440,8 @@ describe('discoverSites — blocklist and deduplication', () => {
     mockRawSearch.mockReset();
     global.fetch = fetchMock as unknown as typeof fetch;
     delete process.env.GROQ_API_KEY;
+    delete process.env.TEXT_WORKER_URL;
+    delete process.env.TEXT_WORKER_API_KEY;
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
   });
@@ -443,6 +521,8 @@ describe('discoverSites — Playwright skip behaviour', () => {
   beforeEach(() => {
     mockRawSearch.mockReset();
     delete process.env.GROQ_API_KEY;
+    delete process.env.TEXT_WORKER_URL;
+    delete process.env.TEXT_WORKER_API_KEY;
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
